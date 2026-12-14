@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "installCommand": "env -u npm_config_cache_dir npm install",
+  "installCommand": "env -u npm_config_cache_dir npm --prefix ../ai-powered-job-application-server install && env -u npm_config_cache_dir npm install",
   "buildCommand": "env -u npm_config_cache_dir npm run build"
 }
