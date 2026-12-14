@@ -1,0 +1,40 @@
+# Git metadata (including any nested repositories)
+.git/
+**/.git/
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Secrets — never commit environment files (only templates are tracked)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+.env.local
+.env.*.local
+
+# Build outputs and caches
+.next/
+out/
+dist/
+build/
+.turbo/
+.vercel/
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+next-env.d.ts
+.eslintcache
+coverage/
+
+# Logs and temporary files
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.DS_Store
+*.tmp
+*.temp

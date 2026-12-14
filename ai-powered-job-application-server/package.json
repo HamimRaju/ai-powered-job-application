@@ -1,0 +1,36 @@
+{
+  "name": "@careerpilot/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./contracts": {
+      "types": "./src/contracts/index.ts",
+      "default": "./src/contracts/index.ts"
+    }
+  },
+  "scripts": {
+    "lint": "eslint src tests",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@better-auth/mongo-adapter": "^1.7.30",
+    "better-auth": "^1.7.30",
+    "mongodb": "^7.10.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5"
+  }
+}

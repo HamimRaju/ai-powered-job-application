@@ -1,0 +1,22 @@
+# Secrets — never commit environment files (only the template is tracked)
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+.next/
+out/
+dist/
+.turbo/
+
+# Logs and caches
+*.log
+npm-debug.log*
+.eslintcache
+
+# OS / editor noise
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts
+.vercel
