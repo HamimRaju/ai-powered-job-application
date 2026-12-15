@@ -32,6 +32,37 @@ export type DocumentState = (typeof DOCUMENT_STATES)[number];
 export const DOCUMENT_FORMATS = ["pdf", "docx"] as const;
 export type DocumentFormat = (typeof DOCUMENT_FORMATS)[number];
 
+/**
+ * Library category (D-43) — authoritative stored classification replacing
+ * filename heuristics. Stored only on `kind = upload` rows; `master_cv`
+ * rows always read as `master_cv`, and legacy uploads without the field
+ * read as `other` (no migration/backfill needed). Replacements inherit
+ * their predecessor's category.
+ */
+export const DOCUMENT_CATEGORIES = [
+  "master_cv",
+  "tailored_cv",
+  "cover_letter",
+  "other",
+] as const;
+export type DocumentCategory = (typeof DOCUMENT_CATEGORIES)[number];
+
+/** Categories a client may assign (Master CV is kind-derived, never set). */
+export const DOCUMENT_UPLOAD_CATEGORIES = [
+  "tailored_cv",
+  "cover_letter",
+  "other",
+] as const;
+export type DocumentUploadCategory =
+  (typeof DOCUMENT_UPLOAD_CATEGORIES)[number];
+
+export const DOCUMENT_CATEGORY_LABELS: Record<DocumentCategory, string> = {
+  master_cv: "Master CV",
+  tailored_cv: "Tailored CV",
+  cover_letter: "Cover Letter",
+  other: "Other",
+};
+
 const HEX_24 = /^[0-9a-fA-F]{24}$/;
 
 const isoDate = z
@@ -43,6 +74,8 @@ const isoDate = z
 export const documentListQuerySchema = z
   .object({
     kind: z.enum(DOCUMENT_KINDS).optional(),
+    /** Authoritative stored category (D-43); legacy rows fall back per contract. */
+    category: z.enum(DOCUMENT_CATEGORIES).optional(),
     /** Only documents linked to this application (D-30 association). */
     applicationId: z.string().regex(HEX_24, "Invalid application id").optional(),
     cursor: z.string().max(500).optional(),
@@ -51,19 +84,24 @@ export const documentListQuerySchema = z
   .strict();
 
 /**
- * Strict PATCH payload: rename (`originalName`) and/or application
- * association (`applicationId`, null unlinks). `expectedUpdatedAt` is the
+ * Strict PATCH payload: rename (`originalName`), application association
+ * (`applicationId`, null unlinks), and/or library `category` (D-43, uploads
+ * only — enforced in the service). `expectedUpdatedAt` is the
  * optimistic-concurrency token (W1.6 convention).
  */
 export const documentUpdateInputSchema = z
   .object({
     originalName: z.string().trim().min(1).max(255).optional(),
     applicationId: z.string().regex(HEX_24, "Invalid application id").nullable().optional(),
+    category: z.enum(DOCUMENT_UPLOAD_CATEGORIES).optional(),
     expectedUpdatedAt: isoDate,
   })
   .strict()
   .refine(
-    (value) => value.originalName !== undefined || value.applicationId !== undefined,
+    (value) =>
+      value.originalName !== undefined ||
+      value.applicationId !== undefined ||
+      value.category !== undefined,
     { message: "No editable fields were supplied" },
   );
 
@@ -89,6 +127,9 @@ export type DocumentSummaryDto = {
   id: string;
   kind: DocumentKind;
   kindLabel: string;
+  /** Authoritative category (D-43); always present in DTOs. */
+  category: DocumentCategory;
+  categoryLabel: string;
   state: DocumentState;
   format: DocumentFormat;
   originalName: string | null;

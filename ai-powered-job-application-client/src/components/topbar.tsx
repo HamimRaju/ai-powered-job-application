@@ -1,15 +1,19 @@
 'use client';
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import type { FollowupViewDto } from "@careerpilot/server/contracts";
 import { ArrowLeftIcon, BellIcon, PlusIcon, SearchIcon } from "./icons";
+import { openSearchDialog } from "./search-dialog";
+import { authClient } from "@/lib/auth-client";
+import { fetchFollowUps } from "@/lib/followups";
+import { formatShortDate } from "@/lib/format";
 import {
   isApplicationDetailPath,
   isFollowupComposerPath,
   isJobDetailPath,
   isRecruiterDetailPath,
-  isRecruiterOutreachPath,
   isStudioPath,
 } from "./nav-items";
 import { MobileMenuButton } from "./mobile-nav";
@@ -18,23 +22,21 @@ import { fetchGmailSyncStatus } from "../lib/gmail";
 import { getJobDetail } from "../lib/job-details";
 import { getApplicationDetail } from "../lib/applications";
 
-const notifications = [
-  {
-    title: "Follow-up due: Linear",
-    time: "2h",
-    body: "Send thank-you note after Staff Product Designer panel.",
-  },
-  {
-    title: "Recruiter reply · Vercel",
-    time: "5h",
-    body: "Sarah Chen proposed two slots for Tuesday afternoon.",
-  },
-  {
-    title: "Tailored resume ready",
-    time: "1d",
-    body: "94% keyword alignment for Stripe Design Systems.",
-  },
-];
+/** Reminder states that need the user's attention in the notifications menu. */
+const ACTIONABLE_REMINDER_STATES = new Set([
+  "due",
+  "draft_ready",
+  "generating",
+  "active",
+]);
+
+function initialsOf(name: string | null | undefined, email: string | null | undefined): string {
+  const source = (name ?? email ?? "").trim();
+  if (!source) return "?";
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
 
 /** Contextual sticky header for the Add Job flow (replaces the default header). */
 function AddJobHeader() {
@@ -187,7 +189,6 @@ function RecruiterDetailHeader({ recruiterId }: { recruiterId: string }) {
         </nav>
       </div>
 
-      {/* Outreach composer arrives with the communications step — no CTA yet */}
     </header>
   );
 }
@@ -425,12 +426,7 @@ export default function Topbar() {
   }
 
   // Detail check must precede the list check: /recruiters/[id] also
-  // matches the "/recruiters" prefix. The outreach composer renders its
-  // own stateful header, so the topbar steps aside for it first.
-  if (isRecruiterOutreachPath(pathname)) {
-    return null;
-  }
-
+  // matches the "/recruiters" prefix.
   if (isRecruiterDetailPath(pathname)) {
     return (
       <RecruiterDetailHeader recruiterId={pathname.slice("/recruiters/".length)} />
@@ -495,6 +491,294 @@ export default function Topbar() {
 
   const pageTitle = pathname.startsWith("/my-jobs") ? "My Jobs" : "Overview";
 
+  return <DefaultTopbar pageTitle={pageTitle} />;
+}
+
+/**
+ * Default shell header (Overview / My Jobs): live global search, New
+ * application deep link, real follow-up notifications and the signed-in
+ * user's menu (profile, appearance, sign out).
+ */
+function DefaultTopbar({ pageTitle }: { pageTitle: string }) {
+  const router = useRouter();
+  const { data: session } = authClient.useSession();
+  const userName = session?.user?.name ?? null;
+  const userEmail = session?.user?.email ?? null;
+  const displayName = userName ?? userEmail ?? "Account";
+  const initials = initialsOf(userName, userEmail);
+
+  const [openMenu, setOpenMenu] = useState<"notifications" | "user" | null>(null);
+  const [notifications, setNotifications] = useState<FollowupViewDto[] | null>(null);
+  const [notificationsError, setNotificationsError] = useState(false);
+  const [isDark, setIsDark] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  const loadNotifications = useCallback(async () => {
+    try {
+      const result = await fetchFollowUps();
+      setNotifications(
+        result.items
+          .filter((item) => ACTIONABLE_REMINDER_STATES.has(item.reminder.state))
+          .sort((a, b) => a.reminder.dueDate.localeCompare(b.reminder.dueDate)),
+      );
+      setNotificationsError(false);
+    } catch {
+      setNotificationsError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadNotifications();
+      const stored = window.localStorage.getItem("careerpilot-theme");
+      if (stored) {
+        if (stored === "dark") document.documentElement.classList.add("dark");
+        else document.documentElement.classList.remove("dark");
+      }
+      setIsDark(document.documentElement.classList.contains("dark"));
+    });
+  }, [loadNotifications]);
+
+  // Close either dropdown on outside click or Escape.
+  useEffect(() => {
+    if (!openMenu) return;
+    function onPointerDown(event: MouseEvent) {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest("[data-topbar-menu]")) setOpenMenu(null);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpenMenu(null);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenu]);
+
+  const dueCount = (notifications ?? []).filter(
+    (n) => n.reminder.state === "due",
+  ).length;
+  const hasAttention = (notifications ?? []).some(
+    (n) => n.reminder.state === "due" || n.reminder.state === "draft_ready",
+  );
+
+  function toggleTheme() {
+    const next = !isDark;
+    setIsDark(next);
+    document.documentElement.classList.toggle("dark", next);
+    window.localStorage.setItem("careerpilot-theme", next ? "dark" : "light");
+  }
+
+  async function signOut() {
+    setIsSigningOut(true);
+    setSignOutError(null);
+    try {
+      await authClient.signOut();
+      setOpenMenu(null);
+      router.replace("/login");
+      router.refresh();
+    } catch {
+      setSignOutError("Could not sign out. Please try again.");
+      setIsSigningOut(false);
+    }
+  }
+
+  const closeMenus = () => setOpenMenu(null);
+
+  const notificationsPanel = (
+    <div
+      role="region"
+      aria-label="Notifications"
+      className="absolute right-0 mt-sm w-80 max-w-[calc(100vw-2rem)] bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md shadow-lg overflow-hidden z-50"
+    >
+      <div className="flex items-center justify-between px-lg py-md border-b border-light-outline-variant dark:border-dark-outline-variant">
+        <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
+          Notifications
+        </span>
+        <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          {notifications === null && !notificationsError
+            ? "Loading…"
+            : dueCount > 0
+              ? `${dueCount} due`
+              : "None due"}
+        </span>
+      </div>
+      {notificationsError ? (
+        <div className="px-lg py-md flex items-center justify-between gap-sm">
+          <span role="alert" className="font-body text-body-sm text-light-error dark:text-dark-error">
+            Couldn’t load notifications.
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadNotifications()}
+            className="text-label-md font-label text-light-primary dark:text-dark-primary hover:underline shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      ) : notifications === null ? (
+        <p className="px-lg py-md font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          Loading notifications…
+        </p>
+      ) : notifications.length === 0 ? (
+        <p className="px-lg py-md font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          No follow-ups need attention right now.
+        </p>
+      ) : (
+        <>
+          <ul className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant max-h-80 overflow-y-auto">
+            {notifications.map((item) => (
+              <li key={item.reminder.id}>
+                <Link
+                  href={`/follow-ups/${item.reminder.id}`}
+                  onClick={closeMenus}
+                  className="block px-lg py-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                >
+                  <div className="flex items-start justify-between gap-sm">
+                    <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
+                      {item.application.company ?? "Application"} · follow-up{" "}
+                      {item.reminder.followupSequence}
+                    </span>
+                    <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                      {formatShortDate(item.reminder.dueDate)}
+                    </span>
+                  </div>
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-xs">
+                    {item.application.jobTitle
+                      ? `${item.application.jobTitle} — `
+                      : ""}
+                    {item.reminder.state === "due"
+                      ? "Due now. Review and approve before anything is sent."
+                      : item.reminder.state === "draft_ready"
+                        ? "Draft ready for your review."
+                        : item.reminder.state === "generating"
+                          ? "Draft is being generated."
+                          : "Scheduled follow-up."}
+                  </p>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <Link
+            href="/follow-ups"
+            onClick={closeMenus}
+            className="block px-lg py-md border-t border-light-outline-variant dark:border-dark-outline-variant font-label text-label-md text-light-primary dark:text-dark-primary hover:underline"
+          >
+            View all follow-ups
+          </Link>
+        </>
+      )}
+    </div>
+  );
+
+  const userPanel = (
+    <div
+      role="menu"
+      aria-label="User menu"
+      className="absolute right-0 mt-sm w-64 max-w-[calc(100vw-2rem)] bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md shadow-lg py-xs z-50"
+    >
+      <div className="px-md py-sm border-b border-light-outline-variant dark:border-dark-outline-variant">
+        <p className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface truncate">
+          {displayName}
+        </p>
+        {userEmail ? (
+          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+            {userEmail}
+          </p>
+        ) : null}
+      </div>
+      <Link
+        href="/profile"
+        role="menuitem"
+        onClick={closeMenus}
+        className="flex items-center gap-sm px-md py-sm text-body-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container"
+      >
+        <span className="font-body text-body-sm">Profile &amp; base resume</span>
+      </Link>
+      <button
+        id="theme-toggle-btn"
+        type="button"
+        role="menuitem"
+        onClick={toggleTheme}
+        className="w-full flex items-center justify-between px-md py-sm text-body-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container text-left"
+      >
+        <span className="font-body text-body-sm">Appearance</span>
+        <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          {isDark ? "Dark" : "Light"}
+        </span>
+      </button>
+      <Link
+        href="/settings"
+        role="menuitem"
+        onClick={closeMenus}
+        className="flex items-center gap-sm px-md py-sm text-body-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container"
+      >
+        <span className="font-body text-body-sm">Workspace settings</span>
+      </Link>
+      <div className="border-t border-light-outline-variant dark:border-dark-outline-variant mt-xs pt-xs">
+        {signOutError ? (
+          <p role="alert" className="px-md py-sm font-body text-body-sm text-light-error dark:text-dark-error">
+            {signOutError}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          role="menuitem"
+          disabled={isSigningOut}
+          onClick={() => void signOut()}
+          className="w-full flex items-center gap-sm px-md py-sm text-body-sm text-light-error dark:text-dark-error hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container text-left disabled:opacity-50"
+        >
+          <span className="font-body text-body-sm">
+            {isSigningOut ? "Signing out…" : "Sign out"}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const notificationsButton = (id: string) => (
+    <button
+      id={id}
+      type="button"
+      aria-label={
+        dueCount > 0
+          ? `Notifications (${dueCount} follow-up${dueCount === 1 ? "" : "s"} due)`
+          : "Notifications"
+      }
+      aria-expanded={openMenu === "notifications"}
+      aria-haspopup="true"
+      onClick={() =>
+        setOpenMenu((prev) => (prev === "notifications" ? null : "notifications"))
+      }
+      className="relative inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change"
+    >
+      <BellIcon className="w-4 h-4" />
+      {hasAttention ? (
+        <span
+          className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-light-primary dark:bg-dark-primary"
+          aria-hidden="true"
+        />
+      ) : null}
+    </button>
+  );
+
+  const userButton = (id: string) => (
+    <button
+      id={id}
+      type="button"
+      aria-label="Open user menu"
+      aria-expanded={openMenu === "user"}
+      aria-haspopup="true"
+      onClick={() => setOpenMenu((prev) => (prev === "user" ? null : "user"))}
+      className="w-8 h-8 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-opacity duration-state-change"
+    >
+      <span className="font-label text-label-md">{initials}</span>
+    </button>
+  );
+
   return (
     <header className="sticky top-0 z-20 h-12 px-lg lg:px-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-b border-light-outline-variant dark:border-dark-outline-variant flex items-center">
       {/* Compact mobile header (< lg) */}
@@ -514,32 +798,21 @@ export default function Topbar() {
             id="mobile-search-btn"
             type="button"
             aria-label="Search"
+            onClick={openSearchDialog}
             className="inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change"
           >
             <SearchIcon className="w-4 h-4" />
           </button>
 
-          <button
-            id="mobile-notif-btn"
-            type="button"
-            aria-label="Notifications (3 unread)"
-            className="relative inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container hover:text-light-on-surface dark:hover:text-dark-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change"
-          >
-            <BellIcon className="w-4 h-4" />
-            <span
-              className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-light-primary dark:bg-dark-primary"
-              aria-hidden="true"
-            />
-          </button>
+          <div className="relative" data-topbar-menu>
+            {notificationsButton("mobile-notif-btn")}
+            {openMenu === "notifications" ? notificationsPanel : null}
+          </div>
 
-          <button
-            id="mobile-user-btn"
-            type="button"
-            aria-label="User profile"
-            className="w-8 h-8 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-opacity duration-state-change"
-          >
-            <span className="font-label text-label-md">AR</span>
-          </button>
+          <div className="relative" data-topbar-menu>
+            {userButton("mobile-user-btn")}
+            {openMenu === "user" ? userPanel : null}
+          </div>
         </div>
       </div>
 
@@ -572,6 +845,7 @@ export default function Topbar() {
             id="global-search-btn"
             type="button"
             aria-label="Open global search"
+            onClick={openSearchDialog}
             className="h-8 w-56 md:w-64 px-md rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-outline dark:hover:border-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface flex items-center justify-between gap-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change"
           >
             <span className="flex items-center gap-sm">
@@ -583,130 +857,22 @@ export default function Topbar() {
             </kbd>
           </button>
 
-          <button
-            type="button"
+          <Link
+            href="/applications?new=1"
             className="inline-flex items-center justify-center gap-xs h-8 px-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-on-primary-container dark:hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 transition-colors duration-state-change"
           >
             <PlusIcon className="w-3.5 h-3.5 shrink-0" />
             <span className="font-label text-label-lg">New application</span>
-          </button>
+          </Link>
 
-          <div className="relative">
-            <button
-              id="notifications-btn"
-              type="button"
-              aria-label="Notifications (3 unread)"
-              aria-expanded="false"
-              aria-haspopup="true"
-              className="relative inline-flex items-center justify-center w-8 h-8 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-high hover:text-light-on-surface dark:hover:text-dark-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change"
-            >
-              <BellIcon className="w-4 h-4" />
-              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-light-primary dark:bg-dark-primary" />
-            </button>
-
-            {/* Notifications menu (closed in static state) */}
-            <div
-              id="notifications-menu"
-              role="region"
-              aria-label="Notifications"
-              className="hidden absolute right-0 mt-sm w-80 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md shadow-lg overflow-hidden z-50"
-            >
-              <div className="flex items-center justify-between px-lg py-md border-b border-light-outline-variant dark:border-dark-outline-variant">
-                <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
-                  Notifications
-                </span>
-                <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  3 unread
-                </span>
-              </div>
-              <ul className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                {notifications.map((n) => (
-                  <li
-                    key={n.title}
-                    className="px-lg py-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change"
-                  >
-                    <div className="flex items-start justify-between gap-sm">
-                      <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                        {n.title}
-                      </span>
-                      <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        {n.time}
-                      </span>
-                    </div>
-                    <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-xs">
-                      {n.body}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-            </div>
+          <div className="relative" data-topbar-menu>
+            {notificationsButton("notifications-btn")}
+            {openMenu === "notifications" ? notificationsPanel : null}
           </div>
 
-          <div className="relative">
-            <button
-              id="header-user-btn"
-              type="button"
-              aria-label="Open user menu"
-              aria-expanded="false"
-              aria-haspopup="true"
-              className="w-8 h-8 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-opacity duration-state-change"
-            >
-              <span className="font-label text-label-md">AR</span>
-            </button>
-
-            {/* User dropdown (closed in static state) */}
-            <div
-              id="user-dropdown"
-              role="menu"
-              aria-label="User menu"
-              className="hidden absolute right-0 mt-sm w-56 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-md shadow-lg py-xs z-50"
-            >
-              <div className="px-md py-sm border-b border-light-outline-variant dark:border-dark-outline-variant">
-                <p className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
-                  Alex Rivera
-                </p>
-                <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  alex@rivera.design
-                </p>
-              </div>
-              <Link
-                href="/profile"
-                role="menuitem"
-                className="flex items-center gap-sm px-md py-sm text-body-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container"
-              >
-                <span className="font-body text-body-sm">Profile &amp; base resume</span>
-              </Link>
-              <button
-                id="theme-toggle-btn"
-                type="button"
-                role="menuitem"
-                className="w-full flex items-center justify-between px-md py-sm text-body-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container text-left"
-              >
-                <span className="font-body text-body-sm">Appearance</span>
-                <span
-                  id="theme-label"
-                  className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                >
-                  Light
-                </span>
-              </button>
-              <Link
-                href="/settings"
-                role="menuitem"
-                className="flex items-center gap-sm px-md py-sm text-body-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container"
-              >
-                <span className="font-body text-body-sm">Workspace settings</span>
-              </Link>
-              <div className="border-t border-light-outline-variant dark:border-dark-outline-variant mt-xs pt-xs">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="w-full flex items-center gap-sm px-md py-sm text-body-sm text-light-error dark:text-dark-error hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container text-left"
-                >
-                  <span className="font-body text-body-sm">Sign out</span>
-                </button>
-              </div>
-            </div>
+          <div className="relative" data-topbar-menu>
+            {userButton("header-user-btn")}
+            {openMenu === "user" ? userPanel : null}
           </div>
         </div>
       </div>

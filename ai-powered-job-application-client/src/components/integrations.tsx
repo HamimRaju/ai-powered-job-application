@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AiConsentDto,
   GitHubConnectionDto,
   GitHubRepositoryDto,
   GmailSyncStatusDto,
@@ -18,9 +19,11 @@ import {
 import {
   bannerFromOutcome,
   disconnectGitHub,
+  fetchAiConsent,
   fetchGitHubConnection,
   fetchGitHubRepositories,
   githubAuthorizeUrl,
+  setGitHubEvidenceSharing,
   setGitHubRepositorySelected,
   syncGitHubRepositories,
   type GitHubBanner,
@@ -118,6 +121,9 @@ export default function Integrations() {
   const [busyRepositoryId, setBusyRepositoryId] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  // D-47: separate AI-sharing consent for selected GitHub metadata.
+  const [aiConsent, setAiConsent] = useState<AiConsentDto | null>(null);
+  const [githubSharingBusy, setGithubSharingBusy] = useState(false);
 
   const requestRef = useRef(0);
   const mountedRef = useRef(true);
@@ -167,6 +173,36 @@ export default function Integrations() {
     const handle = setTimeout(() => setDebouncedSearch(search), 250);
     return () => clearTimeout(handle);
   }, [search]);
+
+  // D-47 GitHub-evidence sharing consent (separate from GitHub access).
+  useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      void fetchAiConsent()
+        .then((consent) => {
+          if (!cancelled) setAiConsent(consent);
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const toggleGithubSharing = async (granted: boolean) => {
+    if (githubSharingBusy) return;
+    setGithubSharingBusy(true);
+    try {
+      const consent = await setGitHubEvidenceSharing(granted);
+      if (mountedRef.current) setAiConsent(consent);
+    } catch (error) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'error', text: errorText(error, 'GitHub evidence sharing could not be updated.') });
+      }
+    } finally {
+      if (mountedRef.current) setGithubSharingBusy(false);
+    }
+  };
 
   const refresh = useCallback(async () => {
     const requestId = ++requestRef.current;
@@ -238,9 +274,18 @@ export default function Integrations() {
       const result = await syncGitHubRepositories();
       const staleNote =
         result.staleCount > 0 ? ` · ${result.staleCount} no longer returned by GitHub` : '';
+      const truncatedNote = result.truncated
+        ? ' Listing was truncated at the 1,000-repository limit — additional repositories may not be included.'
+        : '';
+      const rateNote =
+        result.rateLimit.remaining !== null
+          ? ` GitHub API requests remaining this window: ${result.rateLimit.remaining}${
+              result.rateLimit.resetAt ? ` (resets ${formatDateTime(result.rateLimit.resetAt)})` : ''
+            }.`
+          : '';
       setBanner({
         tone: 'success',
-        text: `Synced ${result.syncedCount} repositories${staleNote}.`,
+        text: `Synced ${result.syncedCount} repositories${staleNote}.${truncatedNote}${rateNote}`,
       });
       await refresh();
     } catch (error) {
@@ -806,6 +851,38 @@ export default function Integrations() {
                         : 'Not connected'}
                 </span>
               </div>
+            </div>
+
+            {/* D-47: separate AI-sharing consent for selected repo metadata */}
+            <div className="flex flex-col gap-xs border border-light-outline-variant dark:border-dark-outline-variant rounded-md p-md">
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <span className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                  Share selected repositories with the AI provider
+                </span>
+                <button
+                  type="button"
+                  disabled={!aiConsent?.configured || githubSharingBusy}
+                  onClick={() =>
+                    void toggleGithubSharing(!(aiConsent?.githubEvidenceConsent.granted ?? false))
+                  }
+                  className={`${secondaryButtonClass} disabled:opacity-60`}
+                  aria-label="Toggle GitHub evidence sharing with the AI provider"
+                >
+                  <span className="font-label text-label-md">
+                    {githubSharingBusy
+                      ? 'Saving…'
+                      : aiConsent?.githubEvidenceConsent.granted
+                        ? 'Sharing on — turn off'
+                        : 'Sharing off — turn on'}
+                  </span>
+                </button>
+              </div>
+              <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Separate from GitHub access and from AI consent: only metadata (name, description,
+                language, topics) of repositories you select is shared, always labeled unverified
+                supplementary context — never as your verified experience. No source code, URLs or
+                tokens are shared. Requires AI consent to be granted for AI features to run at all.
+              </span>
             </div>
 
             {/* Repository selector */}

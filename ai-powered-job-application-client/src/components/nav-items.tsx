@@ -58,15 +58,6 @@ export function isRecruiterDetailPath(pathname: string): boolean {
 }
 
 /**
- * True on recruiter outreach routes (/recruiters/[id]/outreach). The
- * composer renders its own sticky header and mobile action bar, so the
- * shell topbar and bottom nav stand aside.
- */
-export function isRecruiterOutreachPath(pathname: string): boolean {
-  return /^\/recruiters\/[^/]+\/outreach$/.test(pathname);
-}
-
-/**
  * True on application-detail routes (/applications/[id]). These screens
  * use a contextual header (back link + breadcrumb) instead of the default
  * chrome.

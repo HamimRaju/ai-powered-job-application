@@ -30,7 +30,6 @@ const VERIFICATION_BADGE_STYLES: Record<RecruiterVerificationStatus, string> = {
   user_confirmed:
     'bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container',
   verified_work_email: 'bg-success-container text-on-success-container',
-  stale: 'bg-warning-container text-on-warning-container',
 };
 
 const inputClass =

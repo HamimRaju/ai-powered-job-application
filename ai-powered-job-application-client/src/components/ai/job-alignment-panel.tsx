@@ -69,18 +69,12 @@ export default function JobAlignmentPanel({ jobId }: { jobId: string }) {
     queueMicrotask(() => void load());
   }, [load]);
 
-  const runAnalysis = useCallback(
+  // Consent-free execution, split from the gate below: after the dialog
+  // grants consent, the captured `runAnalysis` closure still holds the old
+  // (ungranted) consent and would re-open the dialog instead of running.
+  const executeAnalysis = useCallback(
     async (regenerate: boolean) => {
       if (running) return;
-      if (!consent?.configured) {
-        setError(describeAiError({ code: 'AI_NOT_CONFIGURED', message: '', status: 409 }));
-        return;
-      }
-      if (!consent.consent.granted) {
-        setPendingRegenerate(regenerate);
-        setConsentOpen(true);
-        return;
-      }
       setRunning(true);
       setError(null);
       setNote(null);
@@ -116,7 +110,24 @@ export default function JobAlignmentPanel({ jobId }: { jobId: string }) {
         setRunning(false);
       }
     },
-    [consent, jobId, running],
+    [jobId, running],
+  );
+
+  const runAnalysis = useCallback(
+    async (regenerate: boolean) => {
+      if (running) return;
+      if (!consent?.configured) {
+        setError(describeAiError({ code: 'AI_NOT_CONFIGURED', message: '', status: 409 }));
+        return;
+      }
+      if (!consent.consent.granted) {
+        setPendingRegenerate(regenerate);
+        setConsentOpen(true);
+        return;
+      }
+      await executeAnalysis(regenerate);
+    },
+    [consent, executeAnalysis, running],
   );
 
   if (loadState === 'loading') {
@@ -257,13 +268,14 @@ export default function JobAlignmentPanel({ jobId }: { jobId: string }) {
           </div>
         )}
 
-        {configured && !granted && !shown && !running && (
+        {configured && !granted && !shown && (
           <button
             type="button"
+            disabled={running}
             onClick={() => void runAnalysis(false)}
-            className="self-start h-9 px-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-on-primary-container dark:hover:bg-dark-on-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 transition-colors duration-state-change"
+            className="self-start h-9 px-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary disabled:opacity-50 hover:bg-light-on-primary-container dark:hover:bg-dark-on-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 transition-colors duration-state-change"
           >
-            <span className="font-label text-label-lg">Analyze fit</span>
+            <span className="font-label text-label-lg">{running ? 'Analyzing…' : 'Analyze fit'}</span>
           </button>
         )}
 
@@ -320,6 +332,19 @@ export default function JobAlignmentPanel({ jobId }: { jobId: string }) {
               ))}
             </dl>
 
+            {shown.consistencyNotes.length > 0 && (
+              <div className="flex flex-col gap-xs p-sm rounded bg-light-warning-container dark:bg-dark-warning-container border border-light-warning dark:border-dark-warning">
+                <span className="font-label text-label-sm text-light-on-warning-container dark:text-dark-on-warning-container">
+                  Consistency notes — read before relying on this estimate
+                </span>
+                <ul className="list-disc pl-lg flex flex-col gap-xs text-body-sm text-light-on-warning-container dark:text-dark-on-warning-container">
+                  {shown.consistencyNotes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <details className="flex flex-col gap-xs">
               <summary className="cursor-pointer font-label text-label-md text-light-primary dark:text-dark-primary">
                 About this score
@@ -356,7 +381,20 @@ export default function JobAlignmentPanel({ jobId }: { jobId: string }) {
               </p>
               <ul className="list-disc pl-lg flex flex-col gap-xs text-body-sm text-light-on-surface dark:text-dark-on-surface">
                 {shown.overview.keyRequirements.map((item) => (
-                  <li key={item}>{item}</li>
+                  <li key={item.label}>
+                    {item.label}
+                    {item.importance === 'unclassified' ? (
+                      <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {' '}
+                        · classification unavailable (older analysis)
+                      </span>
+                    ) : (
+                      <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {' '}
+                        · {item.importance}
+                      </span>
+                    )}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -390,20 +428,37 @@ export default function JobAlignmentPanel({ jobId }: { jobId: string }) {
                 <h3 className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
                   Not in your profile — do not claim
                 </h3>
-                <ul className="flex flex-col gap-xs">
-                  {shown.missingSkills.map((item) => (
-                    <li
-                      key={item.skill}
-                      className="text-body-sm text-light-on-surface dark:text-dark-on-surface"
-                    >
-                      <span className="font-label text-label-md">{item.skill}</span>
-                      <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        {' '}
-                        — {item.note}
+                {(
+                  [
+                    ['required', 'Required — not in your profile'],
+                    ['preferred', 'Preferred — not in your profile'],
+                    ['unclassified', 'Not in your profile — classification unavailable (older analysis)'],
+                  ] as const
+                ).map(([level, heading]) => {
+                  const group = shown.missingSkills.filter((item) => item.importance === level);
+                  if (group.length === 0) return null;
+                  return (
+                    <div key={level} className="flex flex-col gap-xs">
+                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {heading}
                       </span>
-                    </li>
-                  ))}
-                </ul>
+                      <ul className="flex flex-col gap-xs">
+                        {group.map((item) => (
+                          <li
+                            key={item.skill}
+                            className="text-body-sm text-light-on-surface dark:text-dark-on-surface"
+                          >
+                            <span className="font-label text-label-md">{item.skill}</span>
+                            <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              {' '}
+                              — {item.note}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -495,13 +550,14 @@ export default function JobAlignmentPanel({ jobId }: { jobId: string }) {
         )}
 
         {/* First-run action when there is no result yet */}
-        {configured && granted && !latest && !running && (
+        {configured && granted && !latest && (
           <button
             type="button"
+            disabled={running}
             onClick={() => void runAnalysis(false)}
-            className="self-start h-9 px-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-light-on-primary-container dark:hover:bg-dark-on-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 transition-colors duration-state-change"
+            className="self-start h-9 px-md rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary disabled:opacity-50 hover:bg-light-on-primary-container dark:hover:bg-dark-on-primary-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 transition-colors duration-state-change"
           >
-            <span className="font-label text-label-lg">Analyze fit</span>
+            <span className="font-label text-label-lg">{running ? 'Analyzing…' : 'Analyze fit'}</span>
           </button>
         )}
 
@@ -548,7 +604,9 @@ export default function JobAlignmentPanel({ jobId }: { jobId: string }) {
           setConsentOpen(false);
           const regenerate = pendingRegenerate;
           setPendingRegenerate(false);
-          queueMicrotask(() => void runAnalysis(regenerate));
+          // Consent was just granted server-side; bypass the gate (whose
+          // closure still sees the old ungranted consent) and run directly.
+          queueMicrotask(() => void executeAnalysis(regenerate));
         }}
       />
     </section>

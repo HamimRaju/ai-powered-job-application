@@ -1,14 +1,17 @@
 @import "tailwindcss";
 
 /*
- * The named Stitch spacing tokens below (--spacing-sm/md/xl/2xl) also shadow
- * Tailwind's max-width scale: `max-w-md` would otherwise compile to
- * `max-width: 12px` instead of 28rem, collapsing every container that uses it.
- * Restore the standard container widths for the four affected utilities.
+ * The named Stitch spacing tokens below (--spacing-xs/sm/md/lg/xl/2xl) also
+ * shadow Tailwind's max-width scale: `max-w-md` would otherwise compile to
+ * `max-width: 12px` instead of 28rem, collapsing every container that uses it
+ * (this collapsed the AI consent dialog — its only `max-w-lg` site — to 16px).
+ * Restore the standard container widths for every affected utility.
  */
 @layer utilities {
+  .max-w-xs { max-width: 20rem; }
   .max-w-sm { max-width: 24rem; }
   .max-w-md { max-width: 28rem; }
+  .max-w-lg { max-width: 32rem; }
   .max-w-xl { max-width: 36rem; }
   .max-w-2xl { max-width: 42rem; }
 }

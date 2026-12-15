@@ -19,6 +19,42 @@ export type MatchBreakdown = {
   qualificationCoverage: number;
 };
 
+export type ConsistencyInput = MatchBreakdown & {
+  matchedSkillsCount: number;
+  missingSkillsCount: number;
+  qualificationGapsCount: number;
+};
+
+/**
+ * Deterministic suspicious-combination notes (D-45). These explain possible
+ * internal tension in the model’s judgements; they NEVER change sub-scores
+ * or the overall value — they only make the estimate more honest.
+ */
+export function analysisConsistencyNotes(input: ConsistencyInput): string[] {
+  const notes: string[] = [];
+  if (input.skillMatch >= 0.8 && input.missingSkillsCount >= 5) {
+    notes.push(
+      `High skill-match score (${Math.round(input.skillMatch * 100)}%) alongside ${input.missingSkillsCount} missing skills — treat the sub-score as optimistic and weight the missing list heavily.`,
+    );
+  }
+  if (input.skillMatch <= 0.3 && input.matchedSkillsCount >= 10) {
+    notes.push(
+      `Low skill-match score (${Math.round(input.skillMatch * 100)}%) despite ${input.matchedSkillsCount} matched skills — the sub-score may be understating your evidence.`,
+    );
+  }
+  if (input.qualificationCoverage >= 0.8 && input.qualificationGapsCount >= 3) {
+    notes.push(
+      `High qualification coverage (${Math.round(input.qualificationCoverage * 100)}%) alongside ${input.qualificationGapsCount} qualification gaps — review the gap list before relying on the sub-score.`,
+    );
+  }
+  if (input.qualificationCoverage <= 0.3 && input.qualificationGapsCount === 0) {
+    notes.push(
+      "Low qualification coverage with no listed qualification gaps — the scoring rationale is unexplained; treat the sub-score cautiously.",
+    );
+  }
+  return notes;
+}
+
 export function computeOverallMatch(breakdown: MatchBreakdown): number {
   const weighted =
     MATCH_SCORE_WEIGHTS.skillMatch * breakdown.skillMatch +

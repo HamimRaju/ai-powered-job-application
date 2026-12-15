@@ -255,14 +255,15 @@ Layered recovery (details INTEGRATIONS §8): bounded in-run retries → next sch
 | 10 | `SYNC_TOKEN` | shared secret authenticating the external scheduler → `POST /api/v1/internal/scheduled/gmail-sync` (≥ 32 random chars; Bearer header, timing-safe compare; optional HMAC companion not implemented) | **Required** for scheduled sync (fail-closed when unset) | Server only | differs per env (preview/prod sync must not collide) | **Secret** | Vercel env; scheduler vendor's job config (e.g. cron-job.org custom `Authorization` header, D-38) |
 | 11 | `AI_PROVIDER_NAME` | provider registry key (`groq` in Step 21, D-07) | Optional (AI features; unset = AI off) | Server only | both | Non-secret | Vercel env; `.env.local` |
 | 12 | `AI_API_KEY` | Groq free-plan API key (server-side only; never stored in MongoDB or exposed client-side) | Required when AI is enabled | Server only | per env | **Secret** | Vercel env; `.env.local` |
-| 13 | `AI_MODEL` | pinned model name (default `openai/gpt-oss-120b`; never auto-upgrade aliases — INTEGRATIONS §5.2) | Optional | Server only | both | Non-secret | Vercel env; `.env.local` |
+| 13 | `AI_MODEL` | pinned model name (default `openai/gpt-oss-120b`; **allowlisted free-tier models only** — any other value rejects as `AI_NOT_CONFIGURED`, D-44; never auto-upgrade aliases) | Optional | Server only | both | Non-secret | Vercel env; `.env.local` |
 | 14 | `NEXT_PUBLIC_APP_URL` | canonical URL used client-side (links, canonicalization) | **Required** | **Public** (inlined at build) | differs per env | Non-secret | Vercel env; `.env.local` |
 | 15 | `NODE_ENV` | runtime mode | Set by platform | Server | `development` locally, `production` on Vercel | Non-secret | platform-managed, not hand-set |
 | 16 | `VERCEL_URL`, `VERCEL_ENV`, `VERCEL_REGION` | platform-provided request/deploy context | Set by platform | Server | auto | Non-secret | platform-managed |
-| 17 | `ADMIN_SEED_EMAIL` / `ADMIN_SEED_PASSWORD` | one-time admin provisioning (SECURITY §2.2) | Optional, **local-only, delete after use** | Server only | **never** set on Vercel | **Secret** | `.env.local` only, transient |
+| 17 | `ADMIN_SEED_EMAIL` / `ADMIN_SEED_PASSWORD` | one-time admin provisioning (SECURITY §2.2, D-41) | Optional, **delete after use** | Server only | **never** set on Vercel | **Secret** | transient operator shell / `.env.local` (dev) |
+| 17b | `ALLOW_PRODUCTION_BOOTSTRAP` | script-only exact confirmation (`bootstrap-single-admin`) gating the one-time production bootstrap; **not** part of the app env schema and never read by the running app | Required only for a production bootstrap run | Operator shell only | **never** set in deployed runtime env | Non-secret value, still transient | trusted operator shell, unset immediately after |
 | 18 | `LOG_LEVEL` | logging verbosity (proposal `info`) | Optional | Server | both | Non-secret | Vercel env; `.env.local` |
 
-**Rules:** no `NEXT_PUBLIC_*` secret ever (only #14 is public) · values never written into docs/logs/errors · rotation per DEPLOYMENT §9.4 · future reminder-delivery variables (D-20) do not exist yet and will be added to this table only when decided.
+**Rules:** no `NEXT_PUBLIC_*` secret ever (only #14 is public) · values never written into docs/logs/errors · rotation per DEPLOYMENT §9.4 · future reminder-delivery variables (D-20) do not exist yet and will be added to this table only when decided. **Registration (D-41):** `NODE_ENV=production` (platform-set) disables public sign-up at the Better Auth framework level; the first production account is created once via `bootstrap-admin.mjs` from a trusted operator shell (row 17b) — never via `/signup`.
 
 ---
 

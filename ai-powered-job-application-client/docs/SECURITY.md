@@ -32,13 +32,15 @@ Section numbering follows the Step 13 task: §2 Authentication & Authorization �
 - Login method: **email + password** only. A passkey/2FA option exists in Better Auth plugins — optional, **PENDING** owner decision (recommended if it works without extra infrastructure).
 - Better Auth owns its own collections (`user`, `session`, `account`, `verification` per its docs — actual names **PENDING** verification at install, DATABASE_SCHEMA §2.2). Application code never reads/writes them; auth code never touches application collections.
 
-### 2.2 Account provisioning — self-service sign-up (D-31, amended 2026-12-12)
+### 2.2 Account provisioning — single-user: production sign-up disabled (D-41, supersedes D-31 for production)
 
-- **Sign-up is enabled at the framework level:** `emailAndPassword.disableSignUp: false` in `ai-powered-job-application-server/src/auth/index.ts`; the `/signup` screen calls Better Auth's built-in `/sign-up/email` endpoint (routed via `/api/auth/[...all]`), which stores the user in Better Auth's `user`/`account` MongoDB collections and creates the session automatically. **Security consequence:** anyone with the deployment URL can create an account; the only mitigations are HTTPS, Better Auth's built-in sign-up rate limiting (§2.7) and the fact that every query is `userId`-scoped. Re-closing registration = set `disableSignUp: true` (framework-level control, not just hidden UI).
+- **Production:** public sign-up is **disabled at the framework level** — `emailAndPassword.disableSignUp` is driven by `isSignUpDisabled(env.NODE_ENV)` (`ai-powered-job-application-server/src/auth/signup-policy.ts`), which is `true` for `NODE_ENV=production`, so Better Auth rejects `/sign-up/email` regardless of UI. The `/signup` screen withholds the form and the login page hides its sign-up link in production (defence in depth only; the framework gate is authoritative). The policy input is the server-runtime `NODE_ENV` only — never client input — so deployments MUST run with platform-set `NODE_ENV=production` (Vercel default). Existing accounts and sign-in are unaffected.
+- **Development/test:** local self-service sign-up (`/signup`) remains enabled for owner provisioning on a developer machine (D-31 behaviour preserved; never reachable in a production deployment).
 - **Fallback — one-time admin provisioning (local script):** a local, server-side seed step run **once** by the owner on their own machine (never a public route, never a deployed endpoint):
   1. Create the Atlas database + user credentials.
   2. Run a one-off script (future implementation) that inserts the single admin via Better Auth's server API with a **generated strong password** (≥ 16 chars, randomly generated, stored in the owner's password manager — never in docs, env files committed to git, or logs).
   3. First login over HTTPS; immediately verify login/logout works; delete/neutralize the seed capability so it cannot run twice (idempotency guard: refuse if a user already exists).
+- **Implemented (`scripts/bootstrap-admin.mjs`, D-41):** the script refuses if **any** user already exists, so it can never add a second account or be reused for registration. Production runs require the exact transient shell confirmation `ALLOW_PRODUCTION_BOOTSTRAP=bootstrap-single-admin` (never set in the deployed app's runtime env — the app never reads it and it is absent from the env schema), do not load `.env.local`, and require direct MongoDB credentials from a trusted operator shell. Unset `ADMIN_SEED_*` and the confirmation immediately after the one run.
 - No invitation flow. Each additional account remains an explicit owner action (D-13 still rejects multi-tenancy).
 
 ### 2.3 Session management and expiration
@@ -209,7 +211,7 @@ Gmail is also an **integration, never a sign-in method**: it only ever adds a re
 | For section improvement: the current tailored-CV section the user asked to improve | Master CV file contents (only a yes/no uploaded flag), full mailbox/repository content, unrelated drafts |
 | Evidence references (for example `profile:skills.0.items.0`) for grounding | Credentials or internal ids with no relevance to output |
 
-- **Privacy filter (server-side, before serialization):** `prompts.ts` builds a bounded allow-listed profile pack. Contact fields (`personalInfo.email`, `phone`, `links`) are excluded; strings/arrays are capped. The client never constructs or sees the final prompt payload for AI calls.
+- **Privacy filter (server-side, before serialization):** `prompts.ts` builds a bounded allow-listed profile pack. Contact fields (`personalInfo.email`, `phone`, `links`) and project URLs are excluded; strings/arrays are capped; the job description is capped at 15,000 characters with an explicit truncation marker (Phase 3 Step 2). The client never constructs or sees the final prompt payload for AI calls.
 - **Master CV limitation:** PDF/DOCX text extraction is still pending (D-16), so Step 21 does not claim Master CV semantic grounding; it sends only whether a Master CV is present.
 
 ### 5.4 Prompt injection protection (job descriptions, emails — untrusted input)
@@ -242,7 +244,7 @@ The distinction is structural (separate storage paths and explicit AI labels), n
 ### 5.7 CV and Gmail content privacy — summary
 
 - CV/profile-derived structured data goes to an AI provider **only** when the user explicitly triggers an AI feature and current D-34 consent is granted — never automatically, never in bulk.
-- Step 21 sends **no Gmail content and no GitHub content** to the AI provider. Master CV file text is not extracted or sent; only a yes/no presence flag is included.
+- Step 21 originally sent **no Gmail content and no GitHub content** to the AI provider. **Phase 4 Step 1 (D-47) supersedes the GitHub half of that sentence:** user-selected GitHub repository *metadata* (name/description/language/topics/private-flag only — no URLs, stars, source code or tokens) may now be included as a clearly separated **unverified supplementary** section, and only behind a **separate** GitHub-evidence sharing consent (GitHub access consent and main AI consent never substitute for it). Follow-up drafts remain GitHub-free. Master CV file text is still not extracted or sent; only a yes/no presence flag is included.
 - Everything AI-related is logged metadata-only in `aiGenerations` (no prompt/response bodies — DATABASE_SCHEMA §3.15, D-25).
 - Provider privacy due diligence (D-26) is recorded for Groq in DECISIONS.md. Operational use still requires the owner to configure a free-plan server-side key, confirm exact account limits in Groq settings, and grant consent in the product UI.
 

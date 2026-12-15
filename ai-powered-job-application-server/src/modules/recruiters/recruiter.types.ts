@@ -57,6 +57,8 @@ export type RecruiterPatch = Partial<
 > & {
   /** Set only for an approved verification transition (W7.2). */
   verificationStatus?: RecruiterVerificationStatus;
+  /** Server-owned: set only by the confirmed-contact evidence path (D-42). */
+  lastContactedAt?: Date | null;
 };
 
 export interface RecruiterRepository {
@@ -85,6 +87,20 @@ export interface RecruiterRepository {
     historyEntry?: VerificationHistoryEntry,
   ): Promise<RecruiterDocument | null>;
   delete(userId: string, id: ObjectId): Promise<boolean>;
+  /**
+   * Evidence path (D-42): after a CONFIRMED successful send to
+   * `recipientEmailNormalized`, advance `lastContactedAt` (monotonic) and,
+   * when the recipient exactly matches the recruiter's email, set
+   * `verified_work_email` with an append-only history row. No-op (returns
+   * the current doc or null for foreign/missing) when the recipient does
+   * not match — drafts, approvals and UI opens never call this.
+   */
+  recordConfirmedContact(
+    userId: string,
+    id: ObjectId,
+    at: Date,
+    recipientEmailNormalized: string,
+  ): Promise<RecruiterDocument | null>;
 }
 
 export function toRecruiterSummaryDto(

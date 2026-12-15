@@ -420,15 +420,16 @@ export default function RecruiterDetail({ recruiterId }: { recruiterId: string }
                 </button>
                 <span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   You entered these details — confirming records that you vouch
-                  for them. “Verified work email” is only set when a real
-                  message proves it.
+                  for them. “Verified work email” is set automatically only
+                  after a follow-up email is confirmed sent to that exact
+                  address; that confirmed send also updates “Last contacted”.
                 </span>
               </>
             ) : (
               <span className="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 {recruiter.verificationHistory.length > 0
                   ? `History: ${recruiter.verificationHistory
-                      .map((entry) => entry.status.replace('_', ' '))
+                      .map((entry) => entry.status.replaceAll('_', ' '))
                       .join(' → ')}`
                   : 'No verification changes recorded.'}
               </span>

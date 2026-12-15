@@ -24,17 +24,29 @@ const CATEGORIES: DocumentCategory[] = [
 ];
 
 /**
- * The schema classifies documents by `kind` only — the three upload tabs are
- * refined client-side from the filename (the only classification signal the
- * data model stores). `kind = master_cv` maps directly to its tab.
+ * Authoritative category from stored metadata (D-43). The server always
+ * sends `doc.category` (kind-derived for the Master CV, stored-or-`other`
+ * for uploads) — filenames are never used for classification.
  */
 function categoryOf(doc: DocumentSummaryDto): Exclude<DocumentCategory, 'All'> {
-  if (doc.kind === 'master_cv') return 'Master CV';
-  const name = (doc.originalName ?? '').toLowerCase();
-  if (name.includes('cover')) return 'Cover Letters';
-  if (name.includes('cv') || name.includes('resume')) return 'Tailored CVs';
-  return 'Other';
+  switch (doc.category) {
+    case 'master_cv':
+      return 'Master CV';
+    case 'tailored_cv':
+      return 'Tailored CVs';
+    case 'cover_letter':
+      return 'Cover Letters';
+    default:
+      return 'Other';
+  }
 }
+
+const CATEGORY_QUERY: Record<Exclude<DocumentCategory, 'All'>, string> = {
+  'Master CV': 'master_cv',
+  'Tailored CVs': 'tailored_cv',
+  'Cover Letters': 'cover_letter',
+  Other: 'other',
+};
 
 function subtitleOf(doc: DocumentSummaryDto): string {
   switch (categoryOf(doc)) {
@@ -87,6 +99,7 @@ export default function Documents() {
   // Action state
   const [banner, setBanner] = useState<Banner>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadCategory, setUploadCategory] = useState<'tailored_cv' | 'cover_letter' | 'other'>('other');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
@@ -114,8 +127,7 @@ export default function Documents() {
       }
       try {
         const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
-        if (category === 'Master CV') params.set('kind', 'master_cv');
-        else if (category !== 'All') params.set('kind', 'upload');
+        if (category !== 'All') params.set('category', CATEGORY_QUERY[category]);
         if (cursor) params.set('cursor', cursor);
         const result = await apiFetch<{
           data: { items: DocumentSummaryDto[]; nextCursor: string | null };
@@ -176,10 +188,8 @@ export default function Documents() {
     queueMicrotask(() => void fetchList(activeCategory));
   }, [activeCategory, fetchList]);
 
-  const visibleItems = useMemo(() => {
-    if (activeCategory === 'All' || activeCategory === 'Master CV') return items;
-    return items.filter((doc) => categoryOf(doc) === activeCategory);
-  }, [items, activeCategory]);
+  // Server-side category filter (D-43) — the loaded page is already the tab's documents.
+  const visibleItems = items;
 
   const selectedDoc = useMemo(() => {
     if (!selectedId) return null;
@@ -223,6 +233,7 @@ export default function Documents() {
     try {
       const form = new FormData();
       form.append('file', file);
+      form.append('category', uploadCategory);
       const result = await apiFetch<{ data: DocumentDetailDto }>(
         '/api/v1/documents/upload',
         { method: 'POST', body: form },
@@ -477,6 +488,21 @@ export default function Documents() {
             <span className="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
               PDF &amp; DOCX supported
             </span>
+            <label className="flex items-center gap-xs">
+              <span className="sr-only">Category for the next upload</span>
+              <select
+                value={uploadCategory}
+                onChange={(e) =>
+                  setUploadCategory(e.target.value as 'tailored_cv' | 'cover_letter' | 'other')
+                }
+                disabled={uploading}
+                className="h-8 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-body-sm text-light-on-surface dark:text-dark-on-surface px-sm"
+              >
+                <option value="tailored_cv">Tailored CV</option>
+                <option value="cover_letter">Cover Letter</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
             <button
               type="button"
               onClick={handleUploadClick}
@@ -827,10 +853,12 @@ export default function Documents() {
                       ) : (
                         <div className="bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant rounded p-md flex flex-col gap-sm">
                           <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                            DOCX preview is not available yet
+                            DOCX files download instead of previewing
                           </span>
                           <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                            Download the file to open it in Word or Google Docs.
+                            Inline DOCX rendering is intentionally unsupported:
+                            uploaded files are never rendered as HTML. Download
+                            to open it in Word or Google Docs. (PDFs preview inline.)
                           </span>
                         </div>
                       )}

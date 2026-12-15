@@ -180,6 +180,17 @@ export default function ApplicationTracker() {
     }
   }, [createOpen, jobs]);
 
+  // Topbar "New application" deep link: /applications?new=1 opens the
+  // create panel (and loads eligible jobs) on first mount only.
+  const deepLinkHandledRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkHandledRef.current) return;
+    deepLinkHandledRef.current = true;
+    if (new URLSearchParams(window.location.search).get('new') === '1') {
+      queueMicrotask(() => void openCreate());
+    }
+  }, [openCreate]);
+
   const handleCreate = useCallback(async () => {
     if (!selectedJobId || creating) return;
     setCreating(true);

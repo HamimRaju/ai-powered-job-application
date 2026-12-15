@@ -51,3 +51,19 @@ export async function deleteBytes(
 ): Promise<void> {
   await bucket.delete(id);
 }
+
+export type GridFsFileMeta = {
+  id: ObjectId;
+  length: number;
+  uploadDate: Date;
+};
+
+/** Lists every file in the bucket (operator sweep only — small 10²-scale bucket). */
+export async function listFiles(bucket: GridFSBucket): Promise<GridFsFileMeta[]> {
+  const files = await bucket.find({}).toArray();
+  return files.map((file) => ({
+    id: file._id,
+    length: file.length,
+    uploadDate: file.uploadDate,
+  }));
+}

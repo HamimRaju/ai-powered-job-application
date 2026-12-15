@@ -182,11 +182,12 @@ export async function getRecruiter(
 }
 
 /**
- * W7.2 verification rules enforced here: the only transition this release
- * can honestly back is `unverified → user_confirmed` — an explicit user
- * confirmation. `verified_work_email` requires an actual successful
- * communication and `stale` the PENDING staleness rule; both are rejected
- * with 400 until their evidence mechanism exists (later steps).
+ * W7.2 verification rules enforced here (D-42): the only PATCH-settable
+ * transition is `unverified → user_confirmed` — an explicit user
+ * confirmation. `verified_work_email` is evidence-only (set by
+ * `recordRecruiterConfirmedContact` after a confirmed successful send)
+ * and reaching this validator via PATCH is rejected with 400. The former
+ * `stale` status was removed from the contract entirely.
  */
 function validateVerificationTransition(
   current: string,
@@ -197,14 +198,7 @@ function validateVerificationTransition(
   if (requested === "verified_work_email") {
     throw new AppError(
       "VALIDATION_ERROR",
-      'Only an actual successful communication can set "Verified work email". That evidence arrives with the Gmail integration step.',
-      400,
-    );
-  }
-  if (requested === "stale") {
-    throw new AppError(
-      "VALIDATION_ERROR",
-      '"Stale" is set automatically by the staleness rule, which is not active yet.',
+      'Only an actual successful communication can set "Verified work email", and that is recorded automatically — it cannot be set manually.',
       400,
     );
   }
@@ -291,6 +285,36 @@ export async function updateRecruiter(
 
   const counts = await applications.countByRecruiterIds(userId, [id]);
   return toRecruiterDetailDto(updated, counts.get(id.toHexString()) ?? 0);
+}
+
+/**
+ * D-42 evidence path: record a CONFIRMED successful communication with
+ * this recruiter. Advances `lastContactedAt` and sets
+ * `verified_work_email` ONLY when the confirmed recipient exactly matches
+ * the recruiter's recorded email. Never called for drafts, approvals, or
+ * page opens. Returns the updated detail DTO, or `null` when the recruiter
+ * is missing/foreign (callers treat this as best-effort evidence).
+ */
+export async function recordRecruiterConfirmedContact(
+  userId: string,
+  rawId: string,
+  at: Date,
+  recipientEmailNormalized: string,
+  repository: RecruiterRepository = createMongoRecruiterRepository(),
+): Promise<RecruiterDetailDto | null> {
+  requireUser(userId);
+  const id = parseObjectId(rawId, "recruiter id");
+  if (Number.isNaN(at.getTime()) || !recipientEmailNormalized.trim()) {
+    return null;
+  }
+  const updated = await repository.recordConfirmedContact(
+    userId,
+    id,
+    at,
+    recipientEmailNormalized,
+  );
+  if (!updated) return null;
+  return toRecruiterDetailDto(updated, 0);
 }
 
 export type RecruiterDeleteResult = { deleted: true };

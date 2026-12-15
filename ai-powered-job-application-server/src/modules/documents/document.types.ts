@@ -1,5 +1,6 @@
 import type { ObjectId } from "mongodb";
 import type {
+  DocumentCategory,
   DocumentFormat,
   DocumentKind,
   DocumentListQuery,
@@ -39,6 +40,8 @@ export type DocumentRow = {
   replacedBy?: ObjectId | null;
   /** D-30: set for `kind = upload`; always null for CVs/exports. */
   applicationId?: ObjectId | null;
+  /** D-43: stored library category for `kind = upload`; absent on legacy rows. */
+  category?: DocumentCategory;
   isSnapshot: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -62,10 +65,11 @@ export type DocumentListPage = {
   nextCursor: { v: string | null; i: string } | null;
 };
 
-/** Metadata patch for rename/association (D-30). */
+/** Metadata patch for rename/association/category (D-30/D-43). */
 export type DocumentMetadataPatch = {
   originalName?: string;
   applicationId?: ObjectId | null;
+  category?: DocumentCategory;
 };
 
 export interface DocumentRepository {
@@ -102,6 +106,12 @@ export interface DocumentRepository {
   ): Promise<void>;
   delete(userId: string, id: ObjectId): Promise<boolean>;
   deleteMany(userId: string, ids: ObjectId[]): Promise<number>;
+  /**
+   * Every referenced GridFS file id across ALL users — operator-only
+   * orphan sweep input (D-43). Deliberately not user-scoped: the sweep
+   * itself never deletes referenced files (see orphan-cleanup.ts).
+   */
+  findAllGridFsFileIds(): Promise<ObjectId[]>;
   /** Highest stored Master CV version for this user (null when none). */
   latestMasterCvVersion(userId: string): Promise<number | null>;
 }

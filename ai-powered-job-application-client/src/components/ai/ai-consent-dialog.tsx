@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { AiConsentDto } from '@careerpilot/server/contracts';
 import { apiFetch, ApiRequestError } from '@/lib/api';
 
@@ -57,7 +58,10 @@ export default function AiConsentDialog({
     }
   };
 
-  return (
+  // Portal to <body>: callers render this inside `overflow-hidden` cards, and
+  // a transformed/filtered ancestor would otherwise clip or re-anchor the
+  // fixed overlay, breaking the dialog layout.
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -176,6 +180,7 @@ export default function AiConsentDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

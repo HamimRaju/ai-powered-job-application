@@ -5,6 +5,15 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BrandIcon, ChevronsUpDownIcon, PanelIcon } from "./icons";
 import { isNavActive, utilityNav, workspaceNav } from "./nav-items";
+import { authClient } from "@/lib/auth-client";
+
+function initialsOf(name: string | null | undefined, email: string | null | undefined): string {
+  const source = (name ?? email ?? "").trim();
+  if (!source) return "?";
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
 
 function SidebarTooltip({ children }: { children: ReactNode }) {
   return (
@@ -27,6 +36,9 @@ const itemBaseClass =
 export default function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
   const pathname = usePathname();
+  const { data: session } = authClient.useSession();
+  const displayName = session?.user?.name ?? session?.user?.email ?? "Account";
+  const initials = initialsOf(session?.user?.name, session?.user?.email);
 
   return (
     <aside
@@ -165,19 +177,20 @@ export default function Sidebar() {
           })}
         </nav>
 
-        <button
+        <Link
           id="sidebar-user-btn"
-          type="button"
+          href="/profile"
+          aria-label="Profile & base resume"
           className="w-full flex items-center justify-between gap-sm p-sm rounded bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change text-left"
         >
           <span className="flex items-center gap-sm min-w-0">
             <span className="w-7 h-7 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container flex items-center justify-center shrink-0">
-              <span className="font-label text-label-md">AR</span>
+              <span className="font-label text-label-md">{initials}</span>
             </span>
             {!collapsed && (
               <span className="flex flex-col min-w-0">
-                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-                  Alex Rivera
+                <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface truncate">
+                  {displayName}
                 </span>
                 <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   Private workspace
@@ -188,7 +201,7 @@ export default function Sidebar() {
           {!collapsed && (
             <ChevronsUpDownIcon className="w-4 h-4 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant" />
           )}
-        </button>
+        </Link>
       </div>
     </aside>
   );

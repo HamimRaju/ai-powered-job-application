@@ -179,6 +179,22 @@ export class FakeProviderStateRepository implements ProviderStateRepository {
     existing.updatedAt = now;
   }
 
+  async setGithubEvidenceConsent(
+    userId: string,
+    providerKey: string,
+    consent: { grantedAt: Date; version: string; provider: string } | null,
+    now: Date,
+  ): Promise<void> {
+    const k = this.key(userId, providerKey);
+    const existing = this.rows.get(k) ?? this.blank(userId, providerKey, now);
+    const config = { ...(existing.config ?? {}) };
+    if (consent) config.githubEvidenceConsent = consent;
+    else delete config.githubEvidenceConsent;
+    existing.config = Object.keys(config).length ? config : null;
+    existing.updatedAt = now;
+    this.rows.set(k, existing);
+  }
+
   async recordOutcome(
     userId: string,
     providerKey: string,
@@ -485,7 +501,11 @@ export const validAnalysisOutput = {
   overview: {
     summary:
       "Strong product-design fit; the posting emphasizes design systems, which the profile documents directly. Interpreted from the posting: Rust is a nice-to-have, not stated as required.",
-    keyRequirements: ["Design systems ownership", "B2B dashboard experience", "Cross-team collaboration"],
+    keyRequirements: [
+      { label: "Design systems ownership", importance: "required" },
+      { label: "B2B dashboard experience", importance: "preferred" },
+      { label: "Cross-team collaboration", importance: "preferred" },
+    ],
   },
   skillMatch: 0.8,
   experienceRelevance: 0.7,
@@ -496,7 +516,7 @@ export const validAnalysisOutput = {
     { skill: "Design systems", evidenceRef: "profile:skills.0.items.1" },
   ],
   missingSkills: [
-    { skill: "Rust", note: "not found in verified data" },
+    { skill: "Rust", note: "not found in verified data", importance: "preferred" },
   ],
   relevantProjects: [
     { name: "Open Design Kit", evidenceRef: "profile:projects.0" },

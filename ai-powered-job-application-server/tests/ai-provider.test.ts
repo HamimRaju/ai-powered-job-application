@@ -329,6 +329,70 @@ test("toPromptProfile transmits only minimized, permitted profile fields", () =>
   assert.equal(prompt.skills.length, 2);
 });
 
+test("model allowlist: only approved free-tier models resolve; arbitrary overrides are rejected", async () => {
+  const { resolveAiProviderConfig, isAiModelAllowed, getAiProviderConfig } =
+    await import("../src/modules/ai/provider-config");
+  const groq = getAiProviderConfig("groq")!;
+  assert.equal(isAiModelAllowed(groq, "openai/gpt-oss-120b"), true);
+  assert.equal(isAiModelAllowed(groq, "llama-3.3-70b-versatile"), false);
+  assert.equal(isAiModelAllowed(groq, "some-paid-model"), false);
+
+  const base = { AI_PROVIDER_NAME: "groq", AI_API_KEY: "gsk_test" };
+  // Unset model → pinned default.
+  assert.equal(resolveAiProviderConfig(base)?.model, "openai/gpt-oss-120b");
+  // Approved override (same pinned model) resolves.
+  assert.equal(
+    resolveAiProviderConfig({ ...base, AI_MODEL: "openai/gpt-oss-120b" })?.model,
+    "openai/gpt-oss-120b",
+  );
+  // Unapproved/arbitrary overrides reject safely (→ AI_NOT_CONFIGURED upstream).
+  for (const bad of ["llama-3.3-70b-versatile", "gpt-4o", "openai/gpt-oss-120b ", " OPENAI/GPT-OSS-120B"]) {
+    const resolved = resolveAiProviderConfig({ ...base, AI_MODEL: bad });
+    // Trailing-space/uppercase variants: trim makes the first valid; case differs → reject.
+    if (bad === "openai/gpt-oss-120b ") assert.equal(resolved?.model, "openai/gpt-oss-120b");
+    else assert.equal(resolved, null, `model ${bad} must be rejected`);
+  }
+});
+
+test("oversized job descriptions are truncated to 15,000 chars with a marker; evidence refs unaffected", async () => {
+  const { truncateJobDescription, JOB_DESCRIPTION_MAX_CHARS } =
+    await import("../src/modules/ai/prompts");
+  const huge = "x".repeat(100_000);
+  const truncated = truncateJobDescription(huge);
+  assert.equal(truncated.length, JOB_DESCRIPTION_MAX_CHARS);
+  assert.ok(truncated.endsWith("[...description truncated...]"));
+  assert.equal(truncateJobDescription("short"), "short");
+
+  const messages = buildAnalysisMessages({
+    profile: toPromptProfile(profileFixture),
+    masterCvPresent: false,
+    job: {
+      title: "T", company: "C", description: huge,
+      location: null, employmentType: "full_time", workMode: "remote",
+    },
+    analysisContext: null, recruiterContext: null, instruction: null, sectionDraft: null,
+  });
+  assert.ok(messages.user.includes("[...description truncated...]"));
+  assert.ok(messages.user.indexOf("x".repeat(2000)) >= 0);
+  // Evidence-reference contract (profile:<path>) is unchanged by truncation.
+  assert.ok(messages.system.includes("profile:<path>"));
+  assert.ok(messages.user.includes("VERIFIED CANDIDATE DATA"));
+});
+
+test("project URLs are excluded from prompt packs (Phase 3 Step 2)", () => {
+  const withUrl = {
+    ...profileFixture,
+    projects: [
+      { id: "p9", name: "Secret Link Project", description: "d", tech: [], url: "https://github.com/jane/secret-repo" },
+    ],
+  };
+  const prompt = toPromptProfile(withUrl as never);
+  const serialized = JSON.stringify(prompt);
+  assert.ok(!serialized.includes("secret-repo"));
+  assert.ok(!("url" in (prompt.projects[0] as Record<string, unknown>)));
+  assert.equal(prompt.projects[0].name, "Secret Link Project");
+});
+
 test("buildAnalysisMessages marks the posting untrusted and forbids invention", () => {
   const messages = buildAnalysisMessages({
     profile: toPromptProfile(profileFixture),

@@ -3,6 +3,7 @@ import { betterAuth } from "better-auth";
 import { getMongo } from "../db/mongo";
 import { getServerEnv } from "../env/server";
 import { SESSION_COOKIE_PREFIX } from "../contracts/constants";
+import { isSignUpDisabled } from "./signup-policy";
 
 async function createAuth() {
   const env = getServerEnv();
@@ -17,11 +18,15 @@ async function createAuth() {
     database: mongodbAdapter(db, { client }),
     emailAndPassword: {
       enabled: true,
-      // D-31 (owner, 2026-12-12): self-service email/password sign-up enabled
-      // so the owner can provision their own account. Still no multi-tenancy
-      // (D-13); flipping this back to `true` re-closes registration at the
-      // framework level, not just in the UI.
-      disableSignUp: false,
+      // Single-user registration (D-41, supersedes D-31 for production):
+      // public sign-up is disabled at the framework level in production
+      // (Better Auth rejects /sign-up/email regardless of UI). Development/
+      // test keep local self-service sign-up for owner provisioning; the
+      // policy input is the server-runtime NODE_ENV only — never client
+      // input. Existing accounts and sign-in are unaffected. The first
+      // production account is created out-of-band by
+      // scripts/bootstrap-admin.mjs (see signup-policy.ts).
+      disableSignUp: isSignUpDisabled(env.NODE_ENV),
       minPasswordLength: 12,
       maxPasswordLength: 128,
       revokeSessionsOnPasswordReset: true,

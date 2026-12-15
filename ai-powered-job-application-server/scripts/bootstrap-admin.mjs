@@ -1,26 +1,49 @@
 #!/usr/bin/env node
 /**
- * One-time local admin bootstrap (SECURITY §2.2, D-28 Proposed).
- * Creates exactly one Better Auth user with a credential account.
- * Never deploy this script or set ADMIN_SEED_* in a production environment.
+ * One-time single-admin bootstrap (SECURITY §2.2, D-41).
+ * Creates the first Better Auth user with a credential account, and refuses
+ * to create another once any user exists. This script is the ONLY way to
+ * create the first production account (public sign-up is disabled in
+ * production at the Better Auth framework level). It is not an HTTP
+ * endpoint: running it requires a trusted operator shell with direct
+ * MongoDB credentials, so it cannot be used for public registration.
  *
- * Usage: ADMIN_SEED_EMAIL=… ADMIN_SEED_NAME=… ADMIN_SEED_PASSWORD=… \
- *        MONGODB_URI=… MONGODB_DB_NAME=… node scripts/bootstrap-admin.mjs
+ * Production runs additionally require the exact transient confirmation
+ *   ALLOW_PRODUCTION_BOOTSTRAP=bootstrap-single-admin
+ * set in the operator shell only (never in the deployed app's runtime env;
+ * the app never reads it — see src/auth/signup-policy.ts). In production
+ * this script does not load .env.local.
+ *
+ * Usage (development):
+ *   ADMIN_SEED_EMAIL=… ADMIN_SEED_NAME=… ADMIN_SEED_PASSWORD=… \
+ *   MONGODB_URI=… MONGODB_DB_NAME=… node scripts/bootstrap-admin.mjs
+ * Usage (production, from a trusted operator shell):
+ *   NODE_ENV=production ALLOW_PRODUCTION_BOOTSTRAP=bootstrap-single-admin \
+ *   ADMIN_SEED_EMAIL=… ADMIN_SEED_NAME=… ADMIN_SEED_PASSWORD=… \
+ *   MONGODB_URI=… MONGODB_DB_NAME=… node scripts/bootstrap-admin.mjs
+ * Unset ALLOW_PRODUCTION_BOOTSTRAP and ADMIN_SEED_* immediately afterwards.
  */
-import { randomUUID } from "node:crypto";
-import { MongoClient } from "mongodb";
+import { MongoClient, ObjectId } from "mongodb";
 import { hashPassword } from "better-auth/crypto";
 
-if (process.env.NODE_ENV === "production") {
-  console.error("Refusing to bootstrap an admin in production.");
+const isProduction = process.env.NODE_ENV === "production";
+// Mirror of PRODUCTION_BOOTSTRAP_CONFIRM_* in src/auth/signup-policy.ts
+// (this .mjs script runs without a TypeScript loader).
+if (isProduction && process.env.ALLOW_PRODUCTION_BOOTSTRAP !== "bootstrap-single-admin") {
+  console.error(
+    "Refusing production bootstrap without the exact operator confirmation ALLOW_PRODUCTION_BOOTSTRAP=bootstrap-single-admin.",
+  );
   process.exit(1);
 }
 
-// Load local .env.local when present (Node >= 20.12).
-try {
-  process.loadEnvFile(".env.local");
-} catch {
-  // Absent file is fine; values may be supplied directly in the environment.
+if (!isProduction) {
+  // Load local .env.local when present (Node >= 20.12). Never in production:
+  // production values come only from the operator's explicit shell env.
+  try {
+    process.loadEnvFile(".env.local");
+  } catch {
+    // Absent file is fine; values may be supplied directly in the environment.
+  }
 }
 
 const required = [
@@ -50,29 +73,36 @@ try {
   const db = client.db(process.env.MONGODB_DB_NAME);
   const users = db.collection("user");
 
-  const existing = await users.findOne({ email });
-  if (existing) {
-    console.log("An admin with that email already exists; nothing was changed.");
+  // Single-user invariant: bootstrap creates an account only when none
+  // exists at all, so it can never be reused to add further accounts.
+  const existingCount = await users.countDocuments({});
+  if (existingCount > 0) {
+    console.log(
+      "An account already exists; refusing to bootstrap another. Nothing was changed.",
+    );
     process.exit(0);
   }
 
-  const id = randomUUID();
   const passwordHash = await hashPassword(process.env.ADMIN_SEED_PASSWORD);
 
+  // Match the Better Auth Mongo adapter's stored shape (verified live):
+  // the adapter keys users/accounts by `_id: ObjectId` and derives the
+  // string id from it; there are no `id` fields. Rows written in any other
+  // shape are invisible to sign-in ("User not found").
+  const userObjectId = new ObjectId();
   await users.insertOne({
-    id,
+    _id: userObjectId,
     name,
     email,
     emailVerified: true,
-    image: null,
     createdAt: now,
     updatedAt: now,
   });
   await db.collection("account").insertOne({
-    id: randomUUID(),
-    userId: id,
+    _id: new ObjectId(),
+    userId: userObjectId,
     providerId: "credential",
-    accountId: id,
+    accountId: userObjectId.toHexString(),
     password: passwordHash,
     createdAt: now,
     updatedAt: now,

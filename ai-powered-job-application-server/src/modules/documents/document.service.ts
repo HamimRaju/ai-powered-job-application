@@ -1,16 +1,21 @@
 import { createHash } from "node:crypto";
 import { ObjectId } from "mongodb";
 import {
+  DOCUMENT_CATEGORIES,
+  DOCUMENT_CATEGORY_LABELS,
   DOCUMENT_KIND_LABELS,
   DOCUMENT_MAX_BYTES,
+  DOCUMENT_UPLOAD_CATEGORIES,
   documentListQuerySchema,
   documentReplaceInputSchema,
   documentUpdateInputSchema,
   type DocumentApplicationDto,
+  type DocumentCategory,
   type DocumentDetailDto,
   type DocumentFormat,
   type DocumentListDto,
   type DocumentSummaryDto,
+  type DocumentUploadCategory,
   type DocumentVersionDto,
 } from "../../contracts/documents";
 import { MASTER_CV_ALLOWED } from "../../contracts/master-cv";
@@ -63,7 +68,17 @@ type ApplicationLink = Pick<
 /** Shared upload input — same shape as the Master CV endpoint accepts. */
 export type DocumentUploadInput = MasterCvFile & {
   applicationId?: string | null;
+  /** D-43 stored category; defaults to `other`. Master CV category is kind-derived. */
+  category?: DocumentUploadCategory;
 };
+
+/** Authoritative DTO category (D-43): kind-derived for CVs, stored-or-`other` otherwise. */
+export function documentCategoryOf(row: Pick<DocumentRow, "kind" | "category">): DocumentCategory {
+  if (row.kind === "master_cv") return "master_cv";
+  return row.category && DOCUMENT_CATEGORIES.includes(row.category)
+    ? row.category
+    : "other";
+}
 
 /**
  * W9.1 validation: size cap, declared MIME + magic bytes + DOCX structure
@@ -184,10 +199,13 @@ function toSummaryDto(
   version: number | null,
   isCurrent: boolean,
 ): DocumentSummaryDto {
+  const category = documentCategoryOf(row);
   return {
     id: row._id.toHexString(),
     kind: row.kind,
     kindLabel: DOCUMENT_KIND_LABELS[row.kind],
+    category,
+    categoryLabel: DOCUMENT_CATEGORY_LABELS[category],
     state: row.state,
     format: row.format,
     originalName: row.originalName,
@@ -455,6 +473,10 @@ export async function uploadDocument(
   jobs: JobRepository = createMongoJobRepository(),
 ): Promise<DocumentDetailDto> {
   requireUser(userId);
+  const category: DocumentUploadCategory = input.category ?? "other";
+  if (!DOCUMENT_UPLOAD_CATEGORIES.includes(category)) {
+    throw new AppError("VALIDATION_ERROR", "Invalid document category.", 400);
+  }
   const validated = validateUploadFile(input);
   const applicationId = input.applicationId
     ? await resolveOwnedApplication(userId, input.applicationId, applications)
@@ -489,6 +511,7 @@ export async function uploadDocument(
     sha256: validated.sha256,
     replacedBy: null,
     applicationId,
+    category,
     isSnapshot: false,
     createdAt: now,
     updatedAt: now,
@@ -576,6 +599,8 @@ export async function replaceDocument(
       id: uploaded.id,
       kind: "master_cv",
       kindLabel: DOCUMENT_KIND_LABELS.master_cv,
+      category: "master_cv",
+      categoryLabel: DOCUMENT_CATEGORY_LABELS.master_cv,
       state: uploaded.state,
       format: uploaded.format === "docx" ? "docx" : "pdf",
       originalName: uploaded.originalName,
@@ -620,6 +645,8 @@ export async function replaceDocument(
     sha256: validated.sha256,
     replacedBy: null,
     applicationId: row.applicationId ?? null,
+    // D-43: replacements inherit the predecessor's stored category.
+    category: documentCategoryOf(row),
     isSnapshot: false,
     createdAt: now,
     updatedAt: now,
@@ -700,11 +727,26 @@ export async function updateDocument(
         : await resolveOwnedApplication(userId, parsed.data.applicationId, applications);
   }
 
-  const patch: { originalName?: string; applicationId?: ObjectId | null } = {};
+  // D-43: category is stored metadata for library uploads only; the Master
+  // CV category is kind-derived and exports carry theirs via artifacts.
+  if (parsed.data.category !== undefined && row.kind !== "upload") {
+    throw new AppError(
+      "CONFLICT",
+      "Only supporting documents can be categorized. The Master CV category is derived from its kind.",
+      409,
+    );
+  }
+
+  const patch: {
+    originalName?: string;
+    applicationId?: ObjectId | null;
+    category?: DocumentCategory;
+  } = {};
   if (parsed.data.originalName !== undefined) {
     patch.originalName = sanitizeFileName(parsed.data.originalName);
   }
   if (applicationId !== undefined) patch.applicationId = applicationId;
+  if (parsed.data.category !== undefined) patch.category = parsed.data.category;
 
   const expectedUpdatedAt = new Date(parsed.data.expectedUpdatedAt);
   // Family walk covers association sync and the version number in the
@@ -736,6 +778,17 @@ export async function updateDocument(
       );
     } catch {
       // Older versions keep a stale-but-unread association; retried on next edit.
+    }
+  }
+  if (parsed.data.category !== undefined && family.length > 1) {
+    try {
+      await repository.patchFamily(
+        userId,
+        family.filter((member) => !member._id.equals(id)).map((member) => member._id),
+        { category: parsed.data.category },
+      );
+    } catch {
+      // Older versions keep their category; retried on next edit.
     }
   }
 

@@ -216,6 +216,50 @@ export function createMongoRecruiterRepository(
       const result = await collection.deleteOne(ownedFilter(userId, { _id: id }));
       return result.deletedCount === 1;
     },
+
+    async recordConfirmedContact(userId, id, at, recipientEmailNormalized) {
+      const collection = await collectionProvider();
+      await ensureIndexes(collection);
+      const document = await collection.findOne(ownedFilter(userId, { _id: id }));
+      if (!document) return null;
+      // Evidence gate: only a send to the recruiter's exact recorded email
+      // counts as contacting (and verifying) that recruiter.
+      const recipient = recipientEmailNormalized.trim().toLowerCase();
+      if (!document.emailNormalized || document.emailNormalized !== recipient) {
+        return document;
+      }
+      const contactedAt =
+        document.lastContactedAt && document.lastContactedAt > at
+          ? document.lastContactedAt
+          : at;
+      const verify = document.verificationStatus !== "verified_work_email";
+      const set: Record<string, unknown> = {
+        lastContactedAt: contactedAt,
+        updatedAt: new Date(),
+      };
+      if (verify) set.verificationStatus = "verified_work_email";
+      const update = {
+        $set: set,
+        ...(verify
+          ? {
+              $push: {
+                verificationHistory: {
+                  status: "verified_work_email",
+                  at: contactedAt,
+                  reason: "Confirmed successful email sent to this address",
+                },
+              },
+            }
+          : {}),
+      } as UpdateFilter<RecruiterDocument>;
+      // CAS on the snapshot we read: a concurrent edit wins and this
+      // best-effort evidence write simply does not apply (returns null).
+      return collection.findOneAndUpdate(
+        ownedFilter(userId, { _id: id, updatedAt: document.updatedAt }),
+        update,
+        { returnDocument: "after" },
+      );
+    },
   };
 }
 

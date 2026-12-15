@@ -147,10 +147,30 @@ export function artifactContentSchemaFor(type: AiArtifactType) {
 const score01 = z.number().min(0).max(1);
 const evidenceRef = z.string().min(1).max(80);
 
+/**
+ * Requirement classification (D-45): `required` only when the posting
+ * supports a mandatory reading; `preferred` otherwise. DTOs additionally
+ * use `unclassified` for legacy stored analyses that predate this field —
+ * their classification is honestly unavailable, never invented.
+ */
+export const REQUIREMENT_IMPORTANCES = ["required", "preferred"] as const;
+export type RequirementImportance =
+  (typeof REQUIREMENT_IMPORTANCES)[number];
+export type RequirementImportanceLabel =
+  RequirementImportance | "unclassified";
+
+export const classifiedRequirementSchema = z
+  .object({
+    label: z.string().min(1).max(200),
+    importance: z.enum(REQUIREMENT_IMPORTANCES),
+  })
+  .strict();
+export type ClassifiedRequirement = z.infer<typeof classifiedRequirementSchema>;
+
 export const analysisOverviewSchema = z
   .object({
     summary: z.string().min(1).max(1200),
-    keyRequirements: z.array(z.string().min(1).max(200)).min(1).max(12),
+    keyRequirements: z.array(classifiedRequirementSchema).min(1).max(12),
   })
   .strict();
 
@@ -193,6 +213,7 @@ export const jobAnalysisModelSchema = z
           .object({
             skill: z.string().min(1).max(80),
             note: z.string().min(1).max(300),
+            importance: z.enum(REQUIREMENT_IMPORTANCES),
           })
           .strict(),
       )
@@ -236,7 +257,23 @@ export const MATCH_SCORE_LIMITATIONS: string[] = [
 // Persisted analysis → DTO (dates serialized as ISO strings)
 // ---------------------------------------------------------------------------
 
-export type JobAnalysisDto = JobAnalysisModelOutput & {
+export type JobAnalysisDto = Omit<
+  JobAnalysisModelOutput,
+  "overview" | "missingSkills"
+> & {
+  overview: Omit<JobAnalysisModelOutput["overview"], "keyRequirements"> & {
+    keyRequirements: Array<{
+      label: string;
+      importance: RequirementImportanceLabel;
+    }>;
+  };
+  missingSkills: Array<{
+    skill: string;
+    note: string;
+    importance: RequirementImportanceLabel;
+  }>;
+  /** Deterministic suspicion notes (D-45) — computed server-side, never stored scores changed. */
+  consistencyNotes: string[];
   analysisId: string;
   /** 0–100, server-computed from the sub-scores with `MATCH_SCORE_WEIGHTS`. */
   overallMatch: number;
@@ -306,6 +343,11 @@ export const saveArtifactVersionInputSchema = z
 
 export const aiConsentGrantInputSchema = z
   .object({ provider: z.string().min(1).max(60) })
+  .strict();
+
+/** Separate D-47 opt-in/out for sharing selected GitHub metadata with AI. */
+export const githubEvidenceConsentInputSchema = z
+  .object({ granted: z.boolean() })
   .strict();
 
 export type GenerateArtifactInput = z.infer<typeof generateArtifactInputSchema>;
@@ -445,6 +487,12 @@ export type AiConsentDto = {
     grantedAt: string | null;
     version: string | null;
     provider: string | null;
+  };
+  /** Separate D-47 gate for sharing selected GitHub metadata with AI. */
+  githubEvidenceConsent: {
+    granted: boolean;
+    grantedAt: string | null;
+    version: string | null;
   };
   /** Server-owned disclosure — the UI renders these strings verbatim. */
   notice: {

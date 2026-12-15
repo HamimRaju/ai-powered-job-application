@@ -1,6 +1,8 @@
 import "server-only";
 
 export { getAuth, verifySession } from "./auth/index";
+export { isSignUpDisabled } from "./auth/signup-policy";
+export type { AppNodeEnv } from "./auth/signup-policy";
 export { getServerEnv } from "./env/server";
 export { AppError, toSafeError } from "./errors";
 export { getProfile, saveProfile } from "./modules/profile/profile.service";
@@ -32,6 +34,7 @@ export {
   getRecruiter,
   listRecruiterApplications,
   listRecruiters,
+  recordRecruiterConfirmedContact,
   updateRecruiter,
 } from "./modules/recruiters/recruiter.service";
 export {
@@ -44,11 +47,18 @@ export {
   updateDocument,
   uploadDocument,
 } from "./modules/documents/document.service";
+export { cleanupOrphanedGridFsFiles } from "./modules/documents/orphan-cleanup";
+export type {
+  OrphanCleanupDeps,
+  OrphanCleanupReport,
+} from "./modules/documents/orphan-cleanup";
 export {
+  exportArtifactText,
   generateArtifact,
   generateFollowUpDraft,
   getAiConsent,
   getAiUsage,
+  setGithubEvidenceConsent,
   getArtifact,
   getJobAnalysisById,
   getJobAnalysisView,

@@ -1258,6 +1258,21 @@ async function recordSentSideEffects(
       resolved.now(),
     )
     .catch(() => undefined);
+  // D-42 evidence: this function runs ONLY on a confirmed send (Gmail
+  // acceptance or Sent-folder reconciliation). Record the contact — and
+  // work-email verification when the recipient matches — on the linked
+  // recruiter. Drafts/approvals never reach here, so opening or saving a
+  // follow-up can never move `lastContactedAt`.
+  if (application.recruiterId) {
+    await resolved.recruiters
+      .recordConfirmedContact(
+        userId,
+        application.recruiterId,
+        sentAt,
+        attempt.recipient.emailNormalized,
+      )
+      .catch(() => null);
+  }
 }
 
 export async function sendFollowUp(

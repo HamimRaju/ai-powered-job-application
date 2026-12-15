@@ -274,19 +274,12 @@ export default function ApplicationStudio({ jobId }: { jobId: string }) {
     }
   }, [activeArtifact, busy, dirty, handleAiError, saveWorking, updateArtifact]);
 
-  const generate = useCallback(
+  // Consent-free execution, split from the gate below: after the dialog
+  // grants consent, the captured `generate` closure still holds the old
+  // (ungranted) consent and would re-open the dialog instead of generating.
+  const executeGenerate = useCallback(
     async (kind: AiArtifactKind, opts: { regenerate?: boolean; section?: string } = {}) => {
       if (busy) return;
-      if (!consent?.configured) {
-        setAiError(describeAiError({ code: 'AI_NOT_CONFIGURED', message: '', status: 409 }));
-        setMobilePanel('ai');
-        return;
-      }
-      if (!consent.consent.granted) {
-        setPendingGenerate({ kind, opts });
-        setConsentOpen(true);
-        return;
-      }
       // Section improvement reads the stored draft — persist local edits first.
       if (kind === 'section' && dirty) {
         const saved = await saveWorking();
@@ -316,7 +309,25 @@ export default function ApplicationStudio({ jobId }: { jobId: string }) {
         setBusy(null);
       }
     },
-    [busy, consent, dirty, handleAiError, jobId, refreshUsage, saveWorking, updateArtifact],
+    [busy, dirty, handleAiError, jobId, refreshUsage, saveWorking, updateArtifact],
+  );
+
+  const generate = useCallback(
+    async (kind: AiArtifactKind, opts: { regenerate?: boolean; section?: string } = {}) => {
+      if (busy) return;
+      if (!consent?.configured) {
+        setAiError(describeAiError({ code: 'AI_NOT_CONFIGURED', message: '', status: 409 }));
+        setMobilePanel('ai');
+        return;
+      }
+      if (!consent.consent.granted) {
+        setPendingGenerate({ kind, opts });
+        setConsentOpen(true);
+        return;
+      }
+      await executeGenerate(kind, opts);
+    },
+    [busy, consent, executeGenerate],
   );
 
   const startApplication = useCallback(async () => {
@@ -592,6 +603,20 @@ export default function ApplicationStudio({ jobId }: { jobId: string }) {
                 {busyVersion(busy) ? 'Saving…' : 'Save version'}
               </span>
             </button>
+
+            {activeArtifact ? (
+              <a
+                href={`/api/v1/ai/artifacts/${activeArtifact.id}/export`}
+                className={`${outlineButtonClass} inline-flex items-center`}
+                aria-disabled={busy !== null}
+              >
+                <span className="font-label text-label-md">Download .txt</span>
+              </a>
+            ) : (
+              <button type="button" disabled className={outlineButtonClass}>
+                <span className="font-label text-label-md">Download .txt</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -689,7 +714,15 @@ export default function ApplicationStudio({ jobId }: { jobId: string }) {
             {analysis ? (
               <ul className="list-disc pl-lg flex flex-col gap-xs text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 {analysis.overview.keyRequirements.map((item) => (
-                  <li key={item}>{item}</li>
+                  <li key={item.label}>
+                    {item.label}
+                    {item.importance !== 'unclassified' && (
+                      <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                        {' '}
+                        · {item.importance}
+                      </span>
+                    )}
+                  </li>
                 ))}
               </ul>
             ) : (
@@ -1190,7 +1223,7 @@ export default function ApplicationStudio({ jobId }: { jobId: string }) {
       </div>
 
       {/* Mobile Sticky Bottom Action Bar */}
-      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-lg py-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant grid grid-cols-3 gap-sm">
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-lg py-md bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant grid grid-cols-4 gap-sm">
         <button
           type="button"
           disabled={!dirty || busy !== null || !activeArtifact}
@@ -1207,6 +1240,22 @@ export default function ApplicationStudio({ jobId }: { jobId: string }) {
         >
           {busyVersion(busy) ? 'Saving…' : 'Save version'}
         </button>
+        {activeArtifact ? (
+          <a
+            href={`/api/v1/ai/artifacts/${activeArtifact.id}/export`}
+            className="h-9 rounded border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-label text-light-on-surface dark:text-dark-on-surface inline-flex items-center justify-center"
+          >
+            Download .txt
+          </a>
+        ) : (
+          <button
+            type="button"
+            disabled
+            className="h-9 rounded border border-light-outline-variant dark:border-dark-outline-variant text-label-md font-label text-light-on-surface dark:text-dark-on-surface disabled:opacity-50"
+          >
+            Download .txt
+          </button>
+        )}
         <button
           type="button"
           disabled={busy !== null || !consent?.configured}
@@ -1230,7 +1279,9 @@ export default function ApplicationStudio({ jobId }: { jobId: string }) {
           const pending = pendingGenerate;
           setPendingGenerate(null);
           if (pending) {
-            queueMicrotask(() => void generate(pending.kind, pending.opts));
+            // Consent was just granted server-side; bypass the gate (whose
+            // closure still sees the old ungranted consent) and run directly.
+            queueMicrotask(() => void executeGenerate(pending.kind, pending.opts));
           }
         }}
       />

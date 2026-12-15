@@ -25,10 +25,18 @@ export type AiConsentRecord = {
   provider: string;
 };
 
+export type GithubEvidenceConsentRecord = {
+  grantedAt: Date;
+  version: string;
+  provider: string;
+};
+
 export type AiProviderStateConfig = {
   quotaExhaustedUntil?: Date | null;
   preferredModel?: string | null;
   consent?: AiConsentRecord;
+  /** D-47: separate opt-in for sharing selected GitHub metadata with AI. */
+  githubEvidenceConsent?: GithubEvidenceConsentRecord;
 };
 
 export type AiProviderStateDocument = {
@@ -70,6 +78,17 @@ export interface ProviderStateRepository {
   revokeConsent(
     userId: string,
     providerKey: string,
+    now: Date,
+  ): Promise<void>;
+  /**
+   * D-47: set/clear the SEPARATE GitHub-evidence AI-sharing consent.
+   * Never changes main-consent `status` — granting this alone does not
+   * imply connected/consented state.
+   */
+  setGithubEvidenceConsent(
+    userId: string,
+    providerKey: string,
+    consent: GithubEvidenceConsentRecord | null,
     now: Date,
   ): Promise<void>;
   recordOutcome(
@@ -241,6 +260,41 @@ export function createMongoProviderStateRepository(
           $set: {
             status: "reauth_required",
             config: Object.keys(rest).length ? rest : null,
+            updatedAt: now,
+          },
+        },
+      );
+    },
+
+    async setGithubEvidenceConsent(userId, providerKey, consent, now) {
+      const collection = await collectionProvider();
+      await ensureIndexes(collection);
+      const existing = await collection.findOne({
+        userId,
+        provider: asKey(providerKey),
+      });
+      if (!existing) {
+        if (!consent) return;
+        // Row created in the revoked state — no main consent is implied.
+        await insertFresh(
+          collection,
+          userId,
+          providerKey,
+          now,
+          { githubEvidenceConsent: consent },
+          "reauth_required",
+          null,
+        ).catch(() => undefined);
+        return;
+      }
+      const config: AiProviderStateConfig = { ...(existing.config ?? {}) };
+      if (consent) config.githubEvidenceConsent = consent;
+      else delete config.githubEvidenceConsent;
+      await collection.updateOne(
+        { _id: existing._id, userId },
+        {
+          $set: {
+            config: Object.keys(config).length ? config : null,
             updatedAt: now,
           },
         },

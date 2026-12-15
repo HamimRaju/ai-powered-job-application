@@ -741,4 +741,38 @@ export class FakeRecruiterRepository implements RecruiterRepository {
     if (!document || document.userId !== userId) return false;
     return this.documents.delete(id.toHexString());
   }
+
+  async recordConfirmedContact(
+    userId: string,
+    id: ObjectId,
+    at: Date,
+    recipientEmailNormalized: string,
+  ) {
+    this.track(userId);
+    const document = this.documents.get(id.toHexString());
+    if (!document || document.userId !== userId) return null;
+    const recipient = recipientEmailNormalized.trim().toLowerCase();
+    if (!document.emailNormalized || document.emailNormalized !== recipient) {
+      return document;
+    }
+    const next: RecruiterDocument = { ...document };
+    next.lastContactedAt =
+      document.lastContactedAt && document.lastContactedAt > at
+        ? document.lastContactedAt
+        : at;
+    if (next.verificationStatus !== "verified_work_email") {
+      next.verificationStatus = "verified_work_email";
+      next.verificationHistory = [
+        ...next.verificationHistory,
+        {
+          status: "verified_work_email",
+          at: next.lastContactedAt,
+          reason: "Confirmed successful email sent to this address",
+        },
+      ];
+    }
+    next.updatedAt = new Date(document.updatedAt.getTime() + 1000);
+    this.documents.set(id.toHexString(), next);
+    return next;
+  }
 }

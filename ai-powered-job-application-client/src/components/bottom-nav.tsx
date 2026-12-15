@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BookmarkIcon, BriefcaseIcon, GridIcon } from "./icons";
-import { isFollowupComposerPath, isJobDetailPath, isNavActive, isRecruiterOutreachPath } from "./nav-items";
+import { isFollowupComposerPath, isJobDetailPath, isNavActive } from "./nav-items";
 import { MobileMoreButton } from "./mobile-nav";
 
 const bottomNavItemClass =
@@ -18,12 +18,11 @@ const bottomNavActiveClass = "text-light-primary dark:text-dark-primary";
 export default function BottomNav() {
   const pathname = usePathname();
 
-  // Job detail, Application Studio, outreach-composer and follow-up
-  // composer routes replace the bottom nav with their own sticky action
-  // bars (isJobDetailPath also covers /my-jobs/[id]/studio).
+  // Job detail, Application Studio and follow-up composer routes replace
+  // the bottom nav with their own sticky action bars (isJobDetailPath
+  // also covers /my-jobs/[id]/studio).
   if (
     isJobDetailPath(pathname) ||
-    isRecruiterOutreachPath(pathname) ||
     isFollowupComposerPath(pathname)
   )
     return null;

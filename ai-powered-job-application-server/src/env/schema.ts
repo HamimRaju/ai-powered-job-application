@@ -34,6 +34,8 @@ export const serverEnvSchema = z.object({
   AI_API_KEY: z.string().min(1).optional(),
   AI_MODEL: z.string().min(1).optional(),
   SYNC_TOKEN: z.string().min(32).optional(),
+  /** Operator sweep only (scripts/cleanup-orphaned-files.ts): orphan grace, hours. */
+  GRIDFS_ORPHAN_GRACE_HOURS: z.coerce.number().positive().max(24 * 365).optional(),
 
   // Local-only bootstrap inputs (never set in production deployments).
   ADMIN_SEED_EMAIL: z.email().optional(),

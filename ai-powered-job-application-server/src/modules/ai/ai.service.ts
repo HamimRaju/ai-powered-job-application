@@ -6,6 +6,7 @@ import {
   MATCH_SCORE_LIMITATIONS,
   MATCH_SCORE_METHOD,
   aiConsentGrantInputSchema,
+  githubEvidenceConsentInputSchema,
   artifactContentSchemaFor,
   cvContentSchema,
   cvSectionSchema,
@@ -47,14 +48,17 @@ import {
   type AnalysisRepository,
   type StoredAnalysis,
 } from "./analysis.repository";
-import { computeOverallMatch } from "./match-score";
+import { analysisConsistencyNotes, computeOverallMatch } from "./match-score";
 import {
   AI_CONSENT_VERSION,
+  GITHUB_EVIDENCE_CONSENT_VERSION,
   resolveAiProviderConfig,
   type AiEnvLike,
   type AiProviderConfig,
   type ResolvedAiProvider,
 } from "./provider-config";
+import { getSelectedGitHubEvidence } from "../integrations/github.service";
+import type { GitHubEvidenceDto } from "../../contracts/integrations";
 import {
   invalidOutputFailure,
   toProviderFailure,
@@ -64,8 +68,10 @@ import {
   buildAnalysisMessages,
   buildArtifactMessages,
   buildFollowUpMessages,
+  resolvePromptEvidenceRef,
   toPromptProfile,
   type AiEvidencePack,
+  type PromptProfile,
 } from "./prompts";
 import { checkLocalQuota } from "./quota";
 import { parseModelOutput, toJsonSchema } from "./schemas";
@@ -153,6 +159,8 @@ export type AiServiceDeps = {
   analysis?: AnalysisRepository;
   artifacts?: ArtifactRepository;
   createProvider?: (resolved: ResolvedAiProvider, timeoutMs: number) => AiProvider;
+  /** D-47 selected-GitHub evidence loader (boundary-enforced server-side). */
+  githubEvidence?: (userId: string) => Promise<GitHubEvidenceDto>;
   now?: () => Date;
 };
 
@@ -194,6 +202,7 @@ function resolveDeps(overrides: AiServiceDeps = {}): ResolvedDeps {
     analysis: overrides.analysis ?? createMongoAnalysisRepository(),
     artifacts: overrides.artifacts ?? createMongoArtifactRepository(),
     createProvider: overrides.createProvider ?? defaultCreateProvider,
+    githubEvidence: overrides.githubEvidence ?? ((u) => getSelectedGitHubEvidence(u)),
     now: overrides.now ?? (() => new Date()),
   };
 }
@@ -264,6 +273,46 @@ async function ensureReady(
       429,
       { retryAfterSeconds: remainingSeconds },
     );
+  }
+}
+
+/**
+ * D-47 GitHub-evidence gate: selected-repository metadata is loaded ONLY
+ * when the user separately consented to share it with the AI provider.
+ * GitHub `repo`-scope consent (access) never substitutes for this.
+ * Returns stripped items (no URLs/stars/ids) or null — any failure or
+ * absence degrades to profile-only generation, never an error.
+ */
+async function loadGithubContext(
+  userId: string,
+  resolved: ResolvedAiProvider,
+  deps: ResolvedDeps,
+): Promise<AiEvidencePack["githubContext"]> {
+  try {
+    const state = await deps.providerState.get(
+      userId,
+      providerKey(resolved.config.name),
+    );
+    const gh = state?.config?.githubEvidenceConsent;
+    if (
+      !gh ||
+      gh.version !== GITHUB_EVIDENCE_CONSENT_VERSION ||
+      gh.provider !== resolved.config.name
+    ) {
+      return null;
+    }
+    const evidence = await deps.githubEvidence(userId);
+    if (!evidence.connected || evidence.items.length === 0) return null;
+    return evidence.items.map((item) => ({
+      repository: item.fullName,
+      name: item.name,
+      description: item.description,
+      language: item.language,
+      topics: item.topics,
+      isPrivate: item.isPrivate,
+    }));
+  } catch {
+    return null;
   }
 }
 
@@ -518,10 +567,12 @@ function buildEvidencePack(input: {
   recruiterContext: AiEvidencePack["recruiterContext"];
   instruction: string | null;
   sectionDraft: AiEvidencePack["sectionDraft"];
+  githubContext?: AiEvidencePack["githubContext"];
 }): AiEvidencePack {
   return {
     profile: toPromptProfile(input.profile),
     masterCvPresent: input.masterCvPresent,
+    githubContext: input.githubContext ?? null,
     job: {
       title: input.job.title,
       company: input.job.company,
@@ -545,11 +596,23 @@ function hashContent(content: unknown): string {
   return createHash("sha256").update(JSON.stringify(content)).digest("hex");
 }
 
+/**
+ * Legacy-aware requirement label: new stored analyses carry
+ * `{label, importance}` objects; pre-D-45 rows carry plain strings.
+ */
+function requirementLabel(item: unknown): string {
+  if (typeof item === "string") return item;
+  if (item !== null && typeof item === "object" && "label" in item) {
+    return String((item as { label: unknown }).label);
+  }
+  return String(item ?? "");
+}
+
 function contextFromAnalysis(
   analysis: StoredAnalysis,
 ): AiEvidencePack["analysisContext"] {
   return {
-    keyRequirements: analysis.overview.keyRequirements,
+    keyRequirements: analysis.overview.keyRequirements.map(requirementLabel),
     tailoringAngles: analysis.recommendations.tailoringAngles,
     avoidClaims: analysis.recommendations.avoidClaims,
     qualificationGaps: analysis.qualificationGaps,
@@ -561,14 +624,55 @@ function contextFromAnalysis(
 // ---------------------------------------------------------------------------
 
 function toAnalysisDto(stored: StoredAnalysis): JobAnalysisDto {
+  // Legacy rows (pre-D-45) stored plain strings / importance-less missing
+  // skills — normalize to `unclassified`, never invent a classification.
+  const rawRequirements: unknown[] = Array.isArray(stored.overview?.keyRequirements)
+    ? (stored.overview.keyRequirements as unknown[])
+    : [];
+  const rawMissing: unknown[] = Array.isArray(stored.missingSkills)
+    ? (stored.missingSkills as unknown[])
+    : [];
   return {
-    overview: stored.overview,
+    overview: {
+      ...stored.overview,
+      keyRequirements: rawRequirements.map((item) =>
+        typeof item === "string"
+          ? { label: item, importance: "unclassified" as const }
+          : {
+              label: requirementLabel(item),
+              importance:
+                (item as { importance?: string })?.importance === "required" ||
+                (item as { importance?: string })?.importance === "preferred"
+                  ? ((item as { importance: "required" | "preferred" }).importance as "required" | "preferred")
+                  : ("unclassified" as const),
+            },
+      ),
+    },
     skillMatch: stored.skillMatch,
     experienceRelevance: stored.experienceRelevance,
     projectEvidence: stored.projectEvidence,
     qualificationCoverage: stored.qualificationCoverage,
     matchedSkills: stored.matchedSkills,
-    missingSkills: stored.missingSkills,
+    missingSkills: rawMissing.map((item) => {
+      const record = (item ?? {}) as { skill?: string; note?: string; importance?: string };
+      return {
+        skill: String(record.skill ?? ""),
+        note: String(record.note ?? ""),
+        importance:
+          record.importance === "required" || record.importance === "preferred"
+            ? record.importance
+            : ("unclassified" as const),
+      };
+    }),
+    consistencyNotes: analysisConsistencyNotes({
+      skillMatch: stored.skillMatch,
+      experienceRelevance: stored.experienceRelevance,
+      projectEvidence: stored.projectEvidence,
+      qualificationCoverage: stored.qualificationCoverage,
+      matchedSkillsCount: stored.matchedSkills?.length ?? 0,
+      missingSkillsCount: rawMissing.length,
+      qualificationGapsCount: stored.qualificationGaps?.length ?? 0,
+    }),
     relevantProjects: stored.relevantProjects,
     cvImprovements: stored.cvImprovements,
     qualificationGaps: stored.qualificationGaps,
@@ -614,13 +718,15 @@ function consentNotice(
   return {
     dataSent: [
       "Your structured profile: name, headline, location, summary, skills, experience, education, projects, certifications and achievements.",
-      "The full text of the job posting you are analyzing or tailoring for.",
+      "The text of the job posting you are analyzing or tailoring for (capped at 15,000 characters).",
       "Your previous profile-alignment analysis for this job (when regenerating or generating drafts).",
       "Draft content you explicitly ask the AI to improve (single-section rewrites only).",
+      "Metadata of GitHub repositories YOU select — only if you separately enable GitHub evidence sharing (never source code, URLs or tokens).",
       "For follow-up drafts only: capped subject/snippet lines (max 5) from this application's prior Gmail threads.",
     ],
     dataNotSent: [
-      "Your email address, phone number and profile links.",
+      "Your email address, phone number, profile links and project links.",
+      "GitHub repository metadata unless you separately enable GitHub evidence sharing. GitHub access consent (including private-repository consent) never implies this sharing consent.",
       "Gmail messages beyond those capped follow-up lines, GitHub data or any other connected-service content.",
       "Your Master CV file contents — only a yes/no 'uploaded' flag is shared.",
       "Passwords, API keys, session tokens or other credentials.",
@@ -647,6 +753,52 @@ function analysisEvidenceRefs(data: JobAnalysisModelOutput): string[] {
     ...data.relevantProjects.map((item) => item.evidenceRef),
   ];
   return [...new Set(refs)].slice(0, 40);
+}
+
+const EVIDENCE_NEEDED_PREFIX = "Evidence needed:";
+
+/** Safely labels every qualification gap as needing evidence (idempotent). */
+function normalizeQualificationGaps(gaps: string[]): string[] {
+  return gaps.map((gap) =>
+    gap.toLowerCase().startsWith(EVIDENCE_NEEDED_PREFIX.toLowerCase())
+      ? gap
+      : `${EVIDENCE_NEEDED_PREFIX} ${gap}`,
+  );
+}
+
+/**
+ * D-45 evidence validation: schema first, then every evidenceRef resolved
+ * against the actual pack.profile. Invalid refs become validation issues
+ * (e.g. `matchedSkills.1.evidenceRef`) so the existing bounded re-ask flow
+ * applies — never silently rewritten. Relevant projects must cite
+ * `profile:projects.<index>…` specifically.
+ */
+function validateAnalysisOutput(
+  content: unknown,
+  packProfile: PromptProfile,
+): { ok: true; data: JobAnalysisModelOutput } | { ok: false; issues: string[] } {
+  const parsed = parseModelOutput(jobAnalysisModelSchema, content);
+  if (!parsed.ok) return parsed;
+  const issues: string[] = [];
+  parsed.data.matchedSkills.forEach((item, i) => {
+    if (resolvePromptEvidenceRef(item.evidenceRef, packProfile) === undefined) {
+      issues.push(`matchedSkills.${i}.evidenceRef`);
+    }
+  });
+  parsed.data.relevantProjects.forEach((item, i) => {
+    const resolves =
+      /^profile:projects\.\d+/.test(item.evidenceRef) &&
+      resolvePromptEvidenceRef(item.evidenceRef, packProfile) !== undefined;
+    if (!resolves) issues.push(`relevantProjects.${i}.evidenceRef`);
+  });
+  if (issues.length > 0) return { ok: false, issues };
+  return {
+    ok: true,
+    data: {
+      ...parsed.data,
+      qualificationGaps: normalizeQualificationGaps(parsed.data.qualificationGaps),
+    },
+  };
 }
 
 export async function runJobAnalysis(
@@ -686,6 +838,7 @@ export async function runJobAnalysis(
     recruiterContext: null,
     instruction: null,
     sectionDraft: null,
+    githubContext: await loadGithubContext(userId, resolved, deps),
   });
   const inputHash = hashEvidence({ kind: "job_analysis", pack });
 
@@ -722,7 +875,7 @@ export async function runJobAnalysis(
     subject: { subjectType: "job", subjectId: jobId },
     inputHash,
     evidenceRefs: ["profile", "job"],
-    validate: (content) => parseModelOutput(jobAnalysisModelSchema, content),
+    validate: (content) => validateAnalysisOutput(content, pack.profile),
     successEvidenceRefs: analysisEvidenceRefs,
   });
 
@@ -815,7 +968,14 @@ async function resolveRecruiterContext(
   application: ApplicationRow,
   kind: AiArtifactKind,
 ): Promise<AiEvidencePack["recruiterContext"]> {
-  if (kind !== "recruiter-message" && kind !== "linkedin-message") return null;
+  // Application-email may greet the recruiter by name when one is linked
+  // (prompt rule); recruiter/LinkedIn messages are addressed to them.
+  if (
+    kind !== "recruiter-message" &&
+    kind !== "linkedin-message" &&
+    kind !== "application-email"
+  )
+    return null;
   if (!application.recruiterId) return null;
   const recruiter = await deps.recruiters.findById(
     userId,
@@ -927,6 +1087,8 @@ export async function generateArtifact(
     job,
     analysisContext: job.analysis ? contextFromAnalysis(job.analysis) : null,
     recruiterContext,
+    // D-47: Studio artifacts get the same separately-consented GitHub context.
+    githubContext: await loadGithubContext(userId, resolved, deps),
     instruction: input.instruction ?? null,
     sectionDraft:
       kind === "section" && sectionHeading && sectionTarget
@@ -1022,8 +1184,10 @@ export async function generateArtifact(
     const next: CvContent = {
       ...parsedCv.data,
       sections: parsedCv.data.sections.map((item, index) =>
+        // The requested heading is authoritative — a model-returned rename
+        // must never silently restructure the user's CV.
         index === targetIndex
-          ? { heading: section.heading, blocks: section.blocks }
+          ? { heading: sectionHeading ?? item.heading, blocks: section.blocks }
           : item,
       ),
     };
@@ -1375,6 +1539,26 @@ export async function saveArtifactVersion(
     );
   }
 
+  // D-45 follow-through: client-claimed evidence refs must resolve against
+  // the user's ACTUAL profile pack — fabricated citations are rejected and
+  // nothing is appended.
+  const claimedRefs = parsed.data.evidenceRefs ?? [];
+  if (claimedRefs.length > 0) {
+    const profile = await deps.profile(userId);
+    const packProfile = profile ? toPromptProfile(profile) : null;
+    const invalid = claimedRefs.filter(
+      (ref) => !packProfile || resolvePromptEvidenceRef(ref, packProfile) === undefined,
+    );
+    if (invalid.length > 0) {
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "Some evidence references do not exist in your profile and were not saved.",
+        400,
+        { invalidEvidenceRefs: invalid },
+      );
+    }
+  }
+
   const now = deps.now();
   const version = document.currentVersion + 1;
   const updated = await deps.artifacts.appendVersion(
@@ -1402,6 +1586,58 @@ export async function saveArtifactVersion(
     );
   }
   return toArtifactDto(updated);
+}
+
+/** Renders validated structured content as plain text (no markup, ever). */
+export function renderArtifactAsText(document: ArtifactDocument): string {
+  const source =
+    document.working?.content ??
+    document.versions[document.versions.length - 1]?.content;
+  if (source === undefined) {
+    throw new AppError("CONFLICT", "There is no generated content to download yet.", 409);
+  }
+  const schema = artifactContentSchemaFor(document.type);
+  const checked = schema.safeParse(source);
+  if (!checked.success) {
+    throw new AppError("CONFLICT", "The draft is invalid and cannot be downloaded.", 409);
+  }
+  const content = checked.data as Record<string, unknown>;
+  switch (document.type) {
+    case "tailored_cv": {
+      const cv = content as unknown as CvContent;
+      const parts: string[] = [cv.title, ""];
+      if (cv.summary) parts.push(cv.summary, "");
+      for (const section of cv.sections) {
+        parts.push(section.heading.toUpperCase(), ...section.blocks.map((b) => `- ${b}`), "");
+      }
+      return parts.join("\n").trimEnd() + "\n";
+    }
+    case "cover_letter":
+      return ((content as unknown as { paragraphs: string[] }).paragraphs.join("\n\n")) + "\n";
+    case "application_email":
+    case "followup_email": {
+      const email = content as unknown as { subject: string; body: string };
+      return `Subject: ${email.subject}\n\n${email.body}\n`;
+    }
+    case "recruiter_intro":
+      return ((content as unknown as { body: string }).body) + "\n";
+    case "linkedin_message":
+      return ((content as unknown as { body: string }).body) + "\n";
+  }
+}
+
+export async function exportArtifactText(
+  userId: string,
+  artifactIdInput: string,
+  overrides: AiServiceDeps = {},
+): Promise<{ filename: string; text: string }> {
+  if (!userId) throw new AppError("UNAUTHORIZED", "Authentication required.", 401);
+  const deps = resolveDeps(overrides);
+  const document = await loadArtifact(userId, artifactIdInput, deps);
+  return {
+    filename: `${document.type}-${document._id.toHexString().slice(0, 8)}.txt`,
+    text: renderArtifactAsText(document),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1504,6 +1740,23 @@ function consentDto(
       version: consent?.version ?? null,
       provider: consent?.provider ?? null,
     },
+    githubEvidenceConsent: (() => {
+      const gh = state?.config?.githubEvidenceConsent;
+      const ghGranted = Boolean(
+        resolved &&
+          gh &&
+          gh.version === GITHUB_EVIDENCE_CONSENT_VERSION &&
+          gh.provider === resolved.config.name,
+      );
+      return {
+        granted: ghGranted,
+        grantedAt:
+          ghGranted && gh!.grantedAt instanceof Date
+            ? gh!.grantedAt.toISOString()
+            : null,
+        version: ghGranted ? gh!.version : null,
+      };
+    })(),
     notice: consentNotice(resolved?.config ?? null),
   };
 }
@@ -1569,5 +1822,36 @@ export async function revokeAiConsent(
       deps.now(),
     );
   }
+  return getAiConsent(userId, overrides);
+}
+
+/**
+ * D-47: set/clear the SEPARATE consent for sharing selected GitHub
+ * repository metadata with the AI provider. Independent of both the main
+ * AI consent and GitHub OAuth scopes.
+ */
+export async function setGithubEvidenceConsent(
+  userId: string,
+  rawInput: unknown,
+  overrides: AiServiceDeps = {},
+): Promise<AiConsentDto> {
+  if (!userId) throw new AppError("UNAUTHORIZED", "Authentication required.", 401);
+  const deps = resolveDeps(overrides);
+  const parsed = githubEvidenceConsentInputSchema.safeParse(rawInput);
+  if (!parsed.success) throw zodValidationError(parsed.error, "github evidence consent");
+  const resolved = ensureConfigured(deps);
+  const now = deps.now();
+  await deps.providerState.setGithubEvidenceConsent(
+    userId,
+    providerKey(resolved.config.name),
+    parsed.data.granted
+      ? {
+          grantedAt: now,
+          version: GITHUB_EVIDENCE_CONSENT_VERSION,
+          provider: resolved.config.name,
+        }
+      : null,
+    now,
+  );
   return getAiConsent(userId, overrides);
 }

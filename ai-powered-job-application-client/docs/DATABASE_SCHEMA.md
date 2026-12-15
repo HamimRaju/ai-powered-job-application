@@ -249,7 +249,7 @@ Columns: **Req** = required · **Null** = nullable · **Default** = applied serv
 | `deadline` | Date | ✗ | ✓ | null | UTC midnight of stated day (§1.2) |
 | `description` | String | ✓ | ✗ | — | 10–100 000 chars (pasted text; cap is a **PENDING** size proposal) |
 | `source` | String | ✓ | ✗ | `"manual"` | Release 1 = `manual` only (D-08); forward-compatible |
-| `analysis` | Object? | ✗ | ✓ | null | latest result (D-35): `{analysisId String("ana_"+16hex), overallMatch Int(0–100), skillMatch Double(0–1), experienceRelevance Double(0–1), projectEvidence Double(0–1), qualificationCoverage Double(0–1), overview {summary String, keyRequirements [String]}, matchedSkills [{skill, evidenceRef}], missingSkills [{skill, note}], relevantProjects [{name, evidenceRef}], cvImprovements [String], qualificationGaps [String], recommendations {strategy String, priorityActions [{action, rationale}], tailoringAngles [String], avoidClaims [String]}, inputHash String, provider String, model String, generatedAt Date}`. Overall score is server-computed with adopted weights `weighted_v1` (D-33); the DTO adds `scoreMethod`/`scoreLimitations` at read time |
+| `analysis` | Object? | ✗ | ✓ | null | latest result (D-35): `{analysisId String("ana_"+16hex), overallMatch Int(0–100), skillMatch Double(0–1), experienceRelevance Double(0–1), projectEvidence Double(0–1), qualificationCoverage Double(0–1), overview {summary String, keyRequirements [{label, importance: required|preferred}] (D-45; legacy rows store [String] and read as importance `unclassified`)}, matchedSkills [{skill, evidenceRef}], missingSkills [{skill, note, importance}], relevantProjects [{name, evidenceRef}], cvImprovements [String], qualificationGaps [String], recommendations {strategy String, priorityActions [{action, rationale}], tailoringAngles [String], avoidClaims [String]}, inputHash String, provider String, model String, generatedAt Date}`. Overall score is server-computed with adopted weights `weighted_v1` (D-33); the DTO adds `scoreMethod`/`scoreLimitations` at read time |
 | `analysisHistory` | Array\<Object\> | ✗ | ✗ | `[]` | prior `analysis` objects, newest first, **capped at 10** (D-35). Saving a new latest pushes the previous latest here; no history is destroyed by regeneration except entries beyond the cap |
 | `createdAt` / `updatedAt` | Date | ✓ | ✗ | `now` | UTC |
 
@@ -361,7 +361,7 @@ Columns: **Req** = required · **Null** = nullable · **Default** = applied serv
 | `contactSource` | String | ✓ | ✗ | — | 1–300: where the user found them (e.g. `"Careers page"` or `"gmail:<gmailMessageId>"`) |
 | `createdVia` | String | ✓ | ✗ | `"manual"` | enum `manual\|gmail_prefill` (W7.1) |
 | `sourceMessageId` | String? | ✗ | ✓ | null | Gmail message id for prefill provenance (opaque string, §1.5) |
-| `verificationStatus` | String | ✓ | ✗ | `"unverified"` | enum `unverified\|user_confirmed\|verified_work_email\|stale` (W7.2) |
+| `verificationStatus` | String | ✓ | ✗ | `"unverified"` | enum `unverified\|user_confirmed\|verified_work_email` (W7.2 as narrowed by D-42 — `stale` removed: no staleness rule exists) |
 | `verificationHistory` | Array\<Object\> | ✓ | ✗ | `[]` | append-only `{status, at Date, reason String?}` — historical snapshot (§1.9) |
 | `lastContactedAt` | Date? | ✗ | ✓ | null | set from confirmed outbound communications |
 | `notes` | String? | ✗ | ✓ | null | ≤ 5 000 |
@@ -415,6 +415,7 @@ Columns: **Req** = required · **Null** = nullable · **Default** = applied serv
 | `generationKey` | String? | cond. | ✗ | — | required when `kind = artifact_export`: `"{artifactVersionId}:{format}"`; unique per user (W4.7 idempotency) |
 | `replacedBy` | ObjectId? | ✗ | ✓ | null | **D-30:** set on a superseded `kind = upload` row → `_id` of its successor; null/absent = current version of the logical document. Mirrors the Master CV append-only pattern (W9.5): a replacement is always a **new row**, bytes are never overwritten |
 | `applicationId` | ObjectId? | ✗ | ✓ | null | **D-30:** soft document → application link (association); → `applications._id`. Pointer lives only on this row, so deleting either side never leaves dangling data on the other. Allowed for `kind = upload` only — the Master CV stays a global baseline |
+| `category` | String? | ✗ | ✓ | null | **D-43:** enum `master_cv\|tailored_cv\|cover_letter\|other`; stored for `kind = upload` only, absent on legacy rows (read as `other`; `master_cv` rows read kind-derived). No migration — additive + lazy |
 | `isSnapshot` | Boolean | ✓ | ✗ | `false` | set `true` when referenced by `applications.submittedDocumentVersions`; **deletion blocked while true** (D-12) |
 | `error` | Object? | ✗ | ✓ | null | only when `state = failed`: `{code String(≤64), message String(≤500)}` |
 | `createdAt` / `updatedAt` | Date | ✓ | ✗ | `now` | UTC |

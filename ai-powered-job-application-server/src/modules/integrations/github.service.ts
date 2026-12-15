@@ -946,7 +946,9 @@ export const GITHUB_EVIDENCE_MAX_DESCRIPTION = 1000;
 export const GITHUB_EVIDENCE_MAX_NAME = 100;
 
 /**
- * Selected-repository evidence for AI workflows (W2.3 / W2.5).
+ * Selected-repository evidence for AI workflows (W2.3 / W2.5; consumed by
+ * the AI service behind the separate D-47 sharing consent as unverified
+ * supplementary context — never as verified profile evidence).
  *
  * Privacy boundary, enforced here so no caller can bypass it:
  *

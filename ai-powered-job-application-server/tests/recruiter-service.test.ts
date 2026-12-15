@@ -7,6 +7,7 @@ import {
   getRecruiter,
   listRecruiterApplications,
   listRecruiters,
+  recordRecruiterConfirmedContact,
   updateRecruiter,
 } from "../src/modules/recruiters/recruiter.service";
 import {
@@ -383,7 +384,7 @@ test("enforces W7.2 verification transitions and append-only history", async () 
   assert.equal(confirmed.verificationHistory[0]!.status, "user_confirmed");
   assert.equal(confirmed.verificationHistory[0]!.reason, "checked by hand");
 
-  // verified_work_email requires real Gmail evidence (later step).
+  // verified_work_email is evidence-only (D-42): never settable via PATCH.
   await expectAppError(
     () =>
       updateRecruiter(
@@ -400,7 +401,7 @@ test("enforces W7.2 verification transitions and append-only history", async () 
     400,
   );
 
-  // stale comes from the PENDING staleness rule, not a manual write.
+  // The former "stale" status was removed from the contract (D-42): unknown value → 400.
   await expectAppError(
     () =>
       updateRecruiter(
@@ -446,6 +447,77 @@ test("enforces W7.2 verification transitions and append-only history", async () 
 
   const stored = recruiters.documents.get(recruiter.id)!;
   assert.equal(stored.verificationHistory.length, 1);
+});
+
+test("D-42: confirmed contact to the exact email verifies + stamps lastContactedAt (monotonic, no dup history)", async () => {
+  const { recruiters } = setup();
+  const recruiter = await createRecruiter("user-1", VALID_INPUT, recruiters);
+  assert.equal(recruiter.lastContactedAt, null);
+  assert.equal(recruiter.verificationStatus, "unverified");
+
+  // VALID_INPUT email is "Elena@Stripe.com " → normalized elena@stripe.com.
+  const at = new Date("2026-12-10T06:00:00.000Z");
+  const recorded = await recordRecruiterConfirmedContact(
+    "user-1",
+    recruiter.id,
+    at,
+    "elena@stripe.com",
+    recruiters,
+  );
+  assert.equal(recorded!.verificationStatus, "verified_work_email");
+  assert.equal(recorded!.lastContactedAt, at.toISOString());
+  assert.equal(recorded!.verificationHistory.length, 1);
+  assert.equal(recorded!.verificationHistory[0]!.status, "verified_work_email");
+
+  // Second confirmed contact: timestamp advances, no duplicate history row.
+  const later = new Date("2026-12-17T06:00:00.000Z");
+  const again = await recordRecruiterConfirmedContact(
+    "user-1",
+    recruiter.id,
+    later,
+    "ELENA@stripe.com",
+    recruiters,
+  );
+  assert.equal(again!.lastContactedAt, later.toISOString());
+  assert.equal(again!.verificationHistory.length, 1);
+
+  // An older event never moves lastContactedAt backwards.
+  const older = await recordRecruiterConfirmedContact(
+    "user-1",
+    recruiter.id,
+    at,
+    "elena@stripe.com",
+    recruiters,
+  );
+  assert.equal(older!.lastContactedAt, later.toISOString());
+});
+
+test("D-42: confirmed contact to a DIFFERENT address changes nothing; cross-user is a no-op null", async () => {
+  const { recruiters } = setup();
+  const recruiter = await createRecruiter("user-1", VALID_INPUT, recruiters);
+  const at = new Date("2026-12-10T06:00:00.000Z");
+
+  const mismatched = await recordRecruiterConfirmedContact(
+    "user-1",
+    recruiter.id,
+    at,
+    "someone-else@stripe.com",
+    recruiters,
+  );
+  assert.equal(mismatched!.verificationStatus, "unverified");
+  assert.equal(mismatched!.lastContactedAt, null);
+
+  const foreign = await recordRecruiterConfirmedContact(
+    "user-2",
+    recruiter.id,
+    at,
+    "elena@stripe.com",
+    recruiters,
+  );
+  assert.equal(foreign, null);
+  const stored = recruiters.documents.get(recruiter.id)!;
+  assert.equal(stored.verificationStatus, "unverified");
+  assert.equal(stored.lastContactedAt, null);
 });
 
 test("rejects a cross-user or unknown recruiter on update with the same 404", async () => {

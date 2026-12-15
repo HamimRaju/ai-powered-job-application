@@ -25,6 +25,12 @@ export type AiProviderConfig = {
   label: string;
   baseUrl: string;
   defaultModel: string;
+  /**
+   * Explicitly approved FREE-TIER models only (Phase 3 Step 2). Any
+   * `AI_MODEL` override outside this list is rejected as not configured —
+   * a paid/metered model can never be selected silently or by accident.
+   */
+  allowedModels: readonly string[];
   limits: AiProviderLimits;
   /** Always displayed with the numbers (plan-tab caveat, account check). */
   limitsNote: string;
@@ -48,6 +54,7 @@ export const AI_PROVIDER_REGISTRY: Record<string, AiProviderConfig> = {
     label: "Groq (GroqCloud free plan)",
     baseUrl: "https://api.groq.com/openai/v1",
     defaultModel: "openai/gpt-oss-120b",
+    allowedModels: ["openai/gpt-oss-120b"],
     limits: {
       requestsPerMinute: 30,
       requestsPerDay: 1_000,
@@ -83,16 +90,30 @@ export type AiEnvLike = {
  */
 export const AI_CONSENT_VERSION = "2026-12-12-followup-v2";
 
+/**
+ * Separate consent for sharing SELECTED GitHub repository metadata with the
+ * AI provider (D-47). GitHub `repo` scope consent (accessing private repos)
+ * is NOT AI-sharing consent — both gates must pass independently.
+ */
+export const GITHUB_EVIDENCE_CONSENT_VERSION = "2026-12-15-v1";
+
 export type ResolvedAiProvider = {
   config: AiProviderConfig;
   apiKey: string;
   model: string;
 };
 
+/** True only for explicitly approved free-tier models of this provider. */
+export function isAiModelAllowed(config: AiProviderConfig, model: string): boolean {
+  return config.allowedModels.includes(model);
+}
+
 /**
  * Returns null when AI is not usable — unset provider, unknown provider
- * (never in the registry), or missing key. Callers translate null into
- * `AI_NOT_CONFIGURED`; never guess a default provider.
+ * (never in the registry), missing key, or an `AI_MODEL` override that is
+ * not on the provider's free-tier allowlist. Callers translate null into
+ * `AI_NOT_CONFIGURED`; never guess a default provider or fall back to a
+ * paid/unapproved model.
  */
 export function resolveAiProviderConfig(
   env: AiEnvLike,
@@ -102,6 +123,7 @@ export function resolveAiProviderConfig(
   const config = AI_PROVIDER_REGISTRY[name.toLowerCase()];
   if (!config) return null;
   const model = env.AI_MODEL?.trim() || config.defaultModel;
+  if (!isAiModelAllowed(config, model)) return null;
   return { config, apiKey: env.AI_API_KEY, model };
 }
 

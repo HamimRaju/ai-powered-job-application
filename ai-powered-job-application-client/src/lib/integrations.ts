@@ -8,6 +8,7 @@
 import {
   GITHUB_CALLBACK_MESSAGES,
   GITHUB_CALLBACK_OUTCOMES,
+  type AiConsentDto,
   type GitHubCallbackOutcome,
   type GitHubConnectionDto,
   type GitHubRepositoryDto,
@@ -113,6 +114,21 @@ export type GitHubDisconnectResult = {
   retainedRepositoryCount: number;
   revokedAtGitHub: boolean;
 };
+
+/** Current AI consent state incl. the separate GitHub-evidence sharing gate (D-47). */
+export async function fetchAiConsent(): Promise<AiConsentDto> {
+  const result = await apiFetch<{ data: AiConsentDto }>('/api/v1/ai/consent');
+  return result.data;
+}
+
+/** Sets only the GitHub-evidence sharing consent (never the main AI consent). */
+export async function setGitHubEvidenceSharing(granted: boolean): Promise<AiConsentDto> {
+  const result = await apiFetch<{ data: AiConsentDto }>(
+    '/api/v1/ai/github-evidence-consent',
+    { method: 'POST', body: JSON.stringify({ granted }) },
+  );
+  return result.data;
+}
 
 export async function disconnectGitHub(): Promise<GitHubDisconnectResult> {
   const result = await apiFetch<{ data: GitHubDisconnectResult }>(

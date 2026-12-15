@@ -87,6 +87,22 @@ export function createMongoDocumentRepository(
       if (query.applicationId) filter.applicationId = new ObjectId(query.applicationId);
 
       const conditions: Filter<DocumentRow>[] = [];
+      if (query.category && !(query.kind && query.kind !== "upload" && query.category !== "master_cv")) {
+        // D-43 category semantics (legacy rows have no stored category):
+        //  master_cv → kind-derived; tailored_cv/cover_letter → stored value
+        //  on uploads; other → non-master rows with stored `other` OR absent.
+        const categoryCondition: Filter<DocumentRow> =
+          query.category === "master_cv"
+            ? { kind: "master_cv" }
+            : query.category === "other"
+              ? ({
+                  kind: { $ne: "master_cv" },
+                  // `$in: [.., null]` also matches rows where category is absent (legacy).
+                  category: { $in: ["other", null] },
+                } as unknown as Filter<DocumentRow>)
+              : { kind: "upload", category: query.category };
+        conditions.push(categoryCondition);
+      }
       if (cursor) conditions.push(cursorCondition(cursor));
       // The library shows the current version only: Master CV rows must carry
       // the highest stored version (W9.1), and superseded upload rows
@@ -142,6 +158,7 @@ export function createMongoDocumentRepository(
       const set: Record<string, unknown> = { updatedAt: new Date() };
       if (patch.originalName !== undefined) set.originalName = patch.originalName;
       if (patch.applicationId !== undefined) set.applicationId = patch.applicationId;
+      if (patch.category !== undefined) set.category = patch.category;
       // CAS: token must match and the row must still be the current version —
       // editing a superseded version is a 409, never a silent no-op.
       return collection.findOneAndUpdate(
@@ -189,6 +206,7 @@ export function createMongoDocumentRepository(
       const set: Record<string, unknown> = { updatedAt: new Date() };
       if (patch.originalName !== undefined) set.originalName = patch.originalName;
       if (patch.applicationId !== undefined) set.applicationId = patch.applicationId;
+      if (patch.category !== undefined) set.category = patch.category;
       const update: UpdateFilter<DocumentRow> = { $set: set };
       await collection.updateMany(ownedFilter(userId, { _id: { $in: ids } }), update);
     },
@@ -206,6 +224,15 @@ export function createMongoDocumentRepository(
       await ensureIndexes(collection);
       const result = await collection.deleteMany(ownedFilter(userId, { _id: { $in: ids } }));
       return result.deletedCount;
+    },
+
+    async findAllGridFsFileIds() {
+      const collection = await collectionProvider();
+      await ensureIndexes(collection);
+      const rows = await collection
+        .find({ gridFsFileId: { $ne: null, $exists: true } }, { projection: { gridFsFileId: 1 } })
+        .toArray();
+      return rows.flatMap((row) => (row.gridFsFileId ? [row.gridFsFileId] : []));
     },
 
     async latestMasterCvVersion(userId) {

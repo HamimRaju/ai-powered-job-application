@@ -6,17 +6,18 @@ import { z } from "zod";
  *
  * Field set follows DATABASE_SCHEMA.md §3.4 exactly. Identity/contact fields
  * are always user-entered (W7.1) — the app never generates or enriches them.
- * Verification follows DATA_LIFECYCLE.md W7.2; only status transitions that
- * have an actual evidence mechanism in this release are accepted (see
- * `recruiterUpdateInputSchema`).
+ * Verification follows DATA_LIFECYCLE.md W7.2 as narrowed by D-42: only
+ * transitions with an actual evidence mechanism exist — explicit user
+ * confirmation (PATCH) and `verified_work_email`, which is set ONLY by the
+ * confirmed-send evidence path (never by any client request). The former
+ * `stale` status was removed: no staleness rule exists to set it truthfully.
  */
 
-/** Storage values (DATABASE_SCHEMA §3.4 / W7.2). */
+/** Storage values (DATABASE_SCHEMA §3.4 / W7.2, narrowed by D-42). */
 export const RECRUITER_VERIFICATION_STATUSES = [
   "unverified",
   "user_confirmed",
   "verified_work_email",
-  "stale",
 ] as const;
 
 export type RecruiterVerificationStatus =
@@ -29,7 +30,6 @@ export const RECRUITER_VERIFICATION_LABELS: Record<
   unverified: "Unverified",
   user_confirmed: "User confirmed",
   verified_work_email: "Verified work email",
-  stale: "Stale",
 };
 
 /** §3.4 `createdVia`. Only `manual` exists in this step (W7.1 manual path). */
@@ -94,12 +94,12 @@ export const recruiterCreateInputSchema = z
  * token (W1.6 convention): the recruiter is only patched when the stored
  * `updatedAt` matches.
  *
- * `verificationStatus` is accepted only for the single transition this
- * release can honestly back: `unverified → user_confirmed` (the user
- * explicitly confirming the details). `verified_work_email` requires an
- * actual successful communication and `stale` requires the PENDING staleness
- * rule — both belong to later steps and are rejected with 400 here rather
- * than claimed without evidence (W7.2).
+ * `verificationStatus` is accepted only for the transition PATCH can
+ * honestly back: `unverified → user_confirmed` (the user explicitly
+ * confirming the details). `verified_work_email` is evidence-only — set
+ * server-side by `recordConfirmedContact` after a confirmed successful
+ * send to the recruiter's exact email — and is rejected here (400). The
+ * former `stale` value no longer exists in the contract (D-42).
  */
 export const recruiterUpdateInputSchema = z
   .object({
@@ -110,7 +110,8 @@ export const recruiterUpdateInputSchema = z
     linkedinUrl: editableFields.linkedinUrl.optional(),
     contactSource: editableFields.contactSource.optional(),
     notes: editableFields.notes.optional(),
-    verificationStatus: z.enum(RECRUITER_VERIFICATION_STATUSES).optional(),
+    // Evidence-only statuses are not settable via PATCH (D-42).
+    verificationStatus: z.enum(["unverified", "user_confirmed"]).optional(),
     verificationReason: z.string().trim().max(200).optional(),
     expectedUpdatedAt: z
       .string()

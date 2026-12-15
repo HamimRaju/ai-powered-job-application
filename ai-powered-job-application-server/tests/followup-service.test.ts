@@ -150,11 +150,14 @@ test("approval binds the exact version; editing afterwards invalidates it", asyn
 
 test("send happy path: single Gmail call, followup recorded, duplicate send is a no-op", async () => {
   const harness = makeFollowUpHarness({ now: DUE_NOW, sendScope: true });
-  const { application } = seedSubmittedApplication(harness, { submittedAt: SUBMITTED });
+  const { application, recruiter } = seedSubmittedApplication(harness, { submittedAt: SUBMITTED });
   const list = await listFollowUps(TEST_USER, {}, deps(harness));
   const followUpId = list.items[0].reminder.id;
   await generateFollowUp(TEST_USER, followUpId, {}, deps(harness));
   await approveFollowUp(TEST_USER, followUpId, {}, deps(harness));
+  // D-42: drafting/approving must NOT stamp contact evidence.
+  assert.equal(recruiter!.lastContactedAt, null);
+  assert.equal(recruiter!.verificationStatus, "unverified");
 
   const result = await sendFollowUp(TEST_USER, followUpId, deps(harness));
   assert.equal(result.outcome, "sent");
@@ -169,6 +172,13 @@ test("send happy path: single Gmail call, followup recorded, duplicate send is a
   assert.equal(appDoc.followupCount, 1);
   assert.equal(appDoc.followupHistory.length, 1);
   assert.equal(appDoc.followupHistory[0].outcome, "sent");
+
+  // D-42: the confirmed send stamps the recruiter (exact-address match).
+  const storedRecruiter = harness.recruiters.documents.get(recruiter!._id.toHexString())!;
+  assert.equal(storedRecruiter.verificationStatus, "verified_work_email");
+  assert.ok(storedRecruiter.lastContactedAt instanceof Date);
+  assert.equal(storedRecruiter.verificationHistory.length, 1);
+  assert.equal(storedRecruiter.verificationHistory[0].status, "verified_work_email");
 
   const view = await getFollowUp(TEST_USER, followUpId, deps(harness));
   assert.equal(view.reminder.state, "sent");

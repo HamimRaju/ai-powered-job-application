@@ -14,6 +14,7 @@ import {
   updateDocument,
   uploadDocument,
 } from "../src/modules/documents/document.service";
+import { cleanupOrphanedGridFsFiles } from "../src/modules/documents/orphan-cleanup";
 import type {
   DocumentListParams,
   DocumentListPage,
@@ -127,6 +128,14 @@ class FakeDocumentRepository implements DocumentRepository {
         (row) => row.applicationId?.toHexString() === query.applicationId,
       );
     }
+    if (query.category) {
+      const cat = query.category;
+      rows = rows.filter((row) => {
+        const effective =
+          row.kind === "master_cv" ? "master_cv" : (row.category ?? "other");
+        return effective === cat;
+      });
+    }
     // Mirror the repository predicate: current upload versions only.
     rows = rows.filter((row) => row.kind !== "upload" || row.replacedBy == null);
     if (latestMasterCvVersion !== undefined) {
@@ -185,6 +194,7 @@ class FakeDocumentRepository implements DocumentRepository {
     const next: DocumentRow = { ...row };
     if (patch.originalName !== undefined) next.originalName = patch.originalName;
     if (patch.applicationId !== undefined) next.applicationId = patch.applicationId;
+    if (patch.category !== undefined) next.category = patch.category;
     next.updatedAt = new Date(row.updatedAt.getTime() + 1000);
     // Replace instead of mutate: callers may hold the previous row object
     // as their CAS token, exactly like a real driver round-trip.
@@ -232,7 +242,12 @@ class FakeDocumentRepository implements DocumentRepository {
       if (row.userId !== userId || !ids.some((id) => row._id.equals(id))) continue;
       if (patch.originalName !== undefined) row.originalName = patch.originalName;
       if (patch.applicationId !== undefined) row.applicationId = patch.applicationId;
+      if (patch.category !== undefined) row.category = patch.category;
     }
+  }
+
+  async findAllGridFsFileIds() {
+    return this.documents.flatMap((row) => (row.gridFsFileId ? [row.gridFsFileId] : []));
   }
 
   async delete(userId: string, id: ObjectId) {
@@ -1489,4 +1504,133 @@ test("deleting another user's document is a 404 and changes nothing", async () =
   );
   assert.equal(repository.documents.length, 1);
   assert.ok(repository.seenUserIds.every((userId) => userId === "user-1"));
+});
+
+test("D-43: category is stored at upload, filters authoritatively, survives replace, and is PATCH-able (uploads only)", async () => {
+  const repository = new FakeDocumentRepository();
+  const storage = new FakeStorage();
+  const applications = new FakeApplicationRepository();
+
+  const cover = await uploadDocument(
+    "user-1",
+    { ...pdfInput({ originalName: "letter.pdf" }), category: "cover_letter" } as never,
+    repository,
+    storage,
+    applications,
+    new FakeJobRepository(),
+  );
+  assert.equal(cover.category, "cover_letter");
+  assert.equal(cover.categoryLabel, "Cover Letter");
+
+  // Legacy row without stored category reads as `other` (no migration).
+  const legacy = repository.seed("user-1", { originalName: "mystery.pdf" });
+  const legacyDto = await getDocument("user-1", legacy._id.toHexString(), repository, applications);
+  assert.equal(legacyDto.category, "other");
+
+  // Server-side category filter (no filename heuristics).
+  const covers = await listDocuments("user-1", { category: "cover_letter", limit: 50 }, repository, applications);
+  assert.deepEqual(covers.items.map((i) => i.id), [cover.id]);
+  const others = await listDocuments("user-1", { category: "other", limit: 50 }, repository, applications);
+  assert.deepEqual(others.items.map((i) => i.id), [legacy._id.toHexString()]);
+
+  // PATCH category on an upload works and syncs; on a Master CV it 409s.
+  const patched = await updateDocument(
+    "user-1",
+    cover.id,
+    { category: "tailored_cv", expectedUpdatedAt: cover.updatedAt },
+    repository,
+    applications,
+  );
+  assert.equal(patched.category, "tailored_cv");
+
+  const cvRow = repository.seed("user-1", { kind: "master_cv", masterCvVersion: 1 });
+  await rejectsWith(
+    () =>
+      updateDocument(
+        "user-1",
+        cvRow._id.toHexString(),
+        { category: "other", expectedUpdatedAt: cvRow.updatedAt.toISOString() },
+        repository,
+        applications,
+      ),
+    "CONFLICT",
+    409,
+  );
+
+  // Replacement inherits the (patched) category.
+  const replaced = await replaceDocument(
+    "user-1",
+    cover.id,
+    pdfInput({ originalName: "letter-v2.pdf" }),
+    { expectedUpdatedAt: patched.updatedAt },
+    repository,
+    storage,
+    applications,
+  );
+  assert.equal(replaced.category, "tailored_cv");
+});
+
+test("D-43 orphan sweep: dry-run reports only unreferenced+expired files; apply deletes exactly those", async () => {
+  const repository = new FakeDocumentRepository();
+  const referenced = repository.seed("user-1"); // gridFsFileId referenced
+  const now = new Date("2026-12-15T12:00:00.000Z");
+  const old = new Date(now.getTime() - 48 * 3600_000);
+  const recent = new Date(now.getTime() - 60_000);
+  const orphanOld = new ObjectId();
+  const orphanRecent = new ObjectId();
+  const files = [
+    { id: referenced.gridFsFileId!, length: 10, uploadDate: old },
+    { id: orphanOld, length: 20, uploadDate: old },
+    { id: orphanRecent, length: 30, uploadDate: recent },
+  ];
+  const deleted: string[] = [];
+  const deps = {
+    repository,
+    listFiles: async () => files,
+    deleteFile: async (id: ObjectId) => { deleted.push(id.toHexString()); },
+  };
+
+  const dry = await cleanupOrphanedGridFsFiles({ dryRun: true, graceMs: 24 * 3600_000, now }, deps);
+  assert.equal(dry.scannedFiles, 3);
+  assert.equal(dry.referencedFiles, 1);
+  assert.deepEqual(dry.candidateFileIds, [orphanOld.toHexString()]);
+  assert.equal(dry.deletedCount, 0);
+  assert.equal(dry.skippedRecentCount, 1);
+  assert.deepEqual(deleted, []);
+
+  const applied = await cleanupOrphanedGridFsFiles({ dryRun: false, graceMs: 24 * 3600_000, now }, deps);
+  assert.equal(applied.deletedCount, 1);
+  assert.deepEqual(deleted, [orphanOld.toHexString()]);
+  // Referenced + recent files were never touched.
+  const wasDeleted = (hex: string) => (deleted as string[]).includes(hex);
+  assert.equal(wasDeleted(referenced.gridFsFileId!.toHexString()), false);
+  assert.equal(wasDeleted(orphanRecent.toHexString()), false);
+});
+
+test("D-43 orphan sweep: invalid grace rejected; delete failures counted, sweep continues", async () => {
+  const repository = new FakeDocumentRepository();
+  const old = new Date("2026-12-10T00:00:00.000Z");
+  const orphanA = new ObjectId();
+  const orphanB = new ObjectId();
+  await rejectsWith(
+    () => cleanupOrphanedGridFsFiles({ graceMs: -1 }, { repository, listFiles: async () => [], deleteFile: async () => {} }),
+    "VALIDATION_ERROR",
+    400,
+  );
+  const report = await cleanupOrphanedGridFsFiles(
+    { dryRun: false, graceMs: 0, now: new Date("2026-12-15T00:00:00.000Z") },
+    {
+      repository,
+      listFiles: async () => [
+        { id: orphanA, length: 1, uploadDate: old },
+        { id: orphanB, length: 1, uploadDate: old },
+      ],
+      deleteFile: async (id: ObjectId) => {
+        if (id.equals(orphanA)) throw new Error("gridfs down");
+      },
+    },
+  );
+  assert.equal(report.deletedCount, 1);
+  assert.equal(report.failedCount, 1);
+  assert.equal(report.candidateFileIds.length, 2);
 });

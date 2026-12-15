@@ -3,6 +3,7 @@ import test from "node:test";
 import { ObjectId } from "mongodb";
 import { AppError } from "../src/errors";
 import {
+  exportArtifactText,
   generateArtifact,
   getAiConsent,
   getAiUsage,
@@ -14,6 +15,7 @@ import {
   regenerateJobAnalysis,
   revokeAiConsent,
   runJobAnalysis,
+  setGithubEvidenceConsent,
   saveArtifactVersion,
   updateArtifactWorking,
 } from "../src/modules/ai/ai.service";
@@ -75,7 +77,7 @@ function seedUsageRow(
 
 function storedFixture(overrides: Partial<StoredAnalysis> = {}): StoredAnalysis {
   return {
-    ...validAnalysisOutput,
+    ...(validAnalysisOutput as unknown as StoredAnalysis),
     analysisId: "ana_old000000000001",
     overallMatch: 70,
     inputHash: "hash_of_older_pack",
@@ -252,6 +254,105 @@ test("runJobAnalysis: invalid model output is never persisted (one re-ask, then 
   const row = harness.jobs.rows.get(harness.jobId.toHexString());
   assert.equal(row?.analysis, undefined);
   assert.equal(harness.analysis.saved.length, 0);
+});
+
+test("D-45: fabricated/malformed evidence refs trigger one re-ask, then succeed when fixed", async () => {
+  const badRefs = {
+    ...validAnalysisOutput,
+    matchedSkills: [
+      { skill: "Figma", evidenceRef: "skills-are-great" },
+      { skill: "Rust", evidenceRef: "profile:skills.99.items.0" },
+    ],
+    relevantProjects: [{ name: "Ghost", evidenceRef: "profile:skills.0" }],
+  };
+  const harness = await makeHarness({
+    script: [
+      { kind: "ok", content: badRefs },
+      { kind: "ok", content: validAnalysisOutput },
+    ],
+  });
+  const result = await runJobAnalysis(TEST_USER, { jobId: harness.jobId.toHexString() }, harness.deps);
+  assert.equal(result.cached, false);
+  assert.equal(harness.provider.calls.length, 2);
+  assert.ok(harness.provider.calls[1].user.includes("matchedSkills.0.evidenceRef"));
+  assert.ok(harness.provider.calls[1].user.includes("relevantProjects.0.evidenceRef"));
+  assert.equal(harness.usage.rows[0].outcome, "validation_failed");
+  assert.equal(harness.usage.rows[1].outcome, "succeeded");
+});
+
+test("D-45: persistently invalid evidence refs → 502 and nothing persisted", async () => {
+  const badRefs = {
+    ...validAnalysisOutput,
+    matchedSkills: [{ skill: "Figma", evidenceRef: "profile:experience.42.bullets.0" }],
+  };
+  const harness = await makeHarness({
+    script: [
+      { kind: "ok", content: badRefs },
+      { kind: "ok", content: badRefs },
+    ],
+  });
+  await expectAppError(
+    () => runJobAnalysis(TEST_USER, { jobId: harness.jobId.toHexString() }, harness.deps),
+    "AI_INVALID_OUTPUT",
+    502,
+  );
+  assert.equal(harness.provider.calls.length, 2);
+  assert.equal(harness.analysis.saved.length, 0);
+  const row = harness.jobs.rows.get(harness.jobId.toHexString());
+  assert.equal(row?.analysis, undefined);
+});
+
+test("D-45: qualification gaps are normalized to the Evidence needed: convention", async () => {
+  const unprefixed = {
+    ...validAnalysisOutput,
+    qualificationGaps: ["HCI degree", "evidence needed: portfolio metrics"],
+  };
+  const harness = await makeHarness({ script: [{ kind: "ok", content: unprefixed }] });
+  const result = await runJobAnalysis(TEST_USER, { jobId: harness.jobId.toHexString() }, harness.deps);
+  assert.equal(result.analysis.qualificationGaps[0], "Evidence needed: HCI degree");
+  // Case-insensitive idempotence: already-prefixed entries are left alone.
+  assert.equal(result.analysis.qualificationGaps[1], "evidence needed: portfolio metrics");
+  const row = harness.jobs.rows.get(harness.jobId.toHexString());
+  assert.equal(row?.analysis?.qualificationGaps[0], "Evidence needed: HCI degree");
+});
+
+test("D-45: suspicious sub-score combinations surface consistency notes without changing scores", async () => {
+  const suspicious = {
+    ...validAnalysisOutput,
+    skillMatch: 0.95,
+    qualificationCoverage: 0.9,
+    missingSkills: Array.from({ length: 6 }, (_, i) => ({
+      skill: `Skill${i}`, note: "not found in verified data", importance: "preferred" as const,
+    })),
+    qualificationGaps: ["Evidence needed: a", "Evidence needed: b", "Evidence needed: c"],
+  };
+  const harness = await makeHarness({ script: [{ kind: "ok", content: suspicious }] });
+  const result = await runJobAnalysis(TEST_USER, { jobId: harness.jobId.toHexString() }, harness.deps);
+  // Scores untouched: overall still the deterministic weighted value.
+  assert.equal(result.analysis.skillMatch, 0.95);
+  assert.equal(result.analysis.overallMatch, 81); // 0.40·0.95+0.25·0.7+0.20·0.6+0.15·0.9 = 0.81
+  assert.ok(result.analysis.consistencyNotes.some((n) => n.includes("missing skills")));
+  assert.ok(result.analysis.consistencyNotes.some((n) => n.includes("qualification gaps")));
+  assert.equal(result.analysis.missingSkills[0].importance, "preferred");
+  assert.equal(result.analysis.overview.keyRequirements[0].importance, "required");
+});
+
+test("D-45: legacy stored analyses remain readable and normalize to unclassified", async () => {
+  const harness = await makeHarness({ script: [] });
+  const legacy = storedFixture({
+    overview: {
+      summary: "old summary",
+      keyRequirements: ["Design systems ownership"] as never,
+    },
+    missingSkills: [{ skill: "Rust", note: "not found in verified data" } as never],
+  });
+  const row = harness.jobs.rows.get(harness.jobId.toHexString())!;
+  (row as { analysis: unknown }).analysis = legacy;
+  const view = await getJobAnalysisView(TEST_USER, harness.jobId.toHexString(), harness.deps);
+  assert.equal(view.latest?.overview.keyRequirements[0].label, "Design systems ownership");
+  assert.equal(view.latest?.overview.keyRequirements[0].importance, "unclassified");
+  assert.equal(view.latest?.missingSkills[0].importance, "unclassified");
+  assert.ok(Array.isArray(view.latest?.consistencyNotes));
 });
 
 test("runJobAnalysis: a validation miss recovers on the single re-ask", async () => {
@@ -804,6 +905,203 @@ test("saveArtifactVersion appends versions; regeneration never rewrites history"
     regenerated.artifact.working?.content,
     regenerated.artifact.versions[0].content,
   );
+});
+
+test("saveArtifactVersion validates claimed evidence refs against the actual profile pack", async () => {
+  const harness = await makeHarness({
+    script: [{ kind: "ok", content: validCoverLetterContent }],
+  });
+  const generated = await generateArtifact(
+    TEST_USER,
+    { jobId: harness.jobId.toHexString(), kind: "cover-letter" },
+    harness.deps,
+  );
+
+  const error = await expectAppError(
+    () =>
+      saveArtifactVersion(
+        TEST_USER,
+        generated.artifact.id,
+        { evidenceRefs: ["profile:skills.99", "not-a-ref"] },
+        harness.deps,
+      ),
+    "VALIDATION_ERROR",
+    400,
+  );
+  assert.deepEqual(error.details?.invalidEvidenceRefs, ["profile:skills.99", "not-a-ref"]);
+  // Nothing appended on rejection.
+  assert.equal(harness.artifacts.docs[0].versions.length, 0);
+
+  const saved = await saveArtifactVersion(
+    TEST_USER,
+    generated.artifact.id,
+    { evidenceRefs: ["profile:skills.0.items.0"] },
+    harness.deps,
+  );
+  assert.deepEqual(saved.versions[0].evidenceRefs, ["profile:skills.0.items.0"]);
+});
+
+test("generateArtifact section: requested heading is authoritative (model rename ignored)", async () => {
+  const harness = await makeHarness({
+    script: [
+      {
+        kind: "ok",
+        content: { heading: "Renamed Everything", blocks: ["Figma (advanced)"] },
+      },
+    ],
+  });
+  harness.artifacts.docs.push({
+    _id: new ObjectId(),
+    userId: TEST_USER,
+    applicationId: harness.applicationId,
+    type: "tailored_cv",
+    currentVersion: 0,
+    working: {
+      content: validCvContent,
+      contentHash: "pre_hash",
+      savedAt: TEST_NOW,
+      basedOnVersion: null,
+    },
+    versions: [],
+    createdAt: TEST_NOW,
+    updatedAt: TEST_NOW,
+  });
+
+  const result = await generateArtifact(
+    TEST_USER,
+    { jobId: harness.jobId.toHexString(), kind: "section", section: "Skills" },
+    harness.deps,
+  );
+  const content = result.artifact.working?.content as {
+    sections: Array<{ heading: string; blocks: string[] }>;
+  };
+  assert.equal(content.sections[1].heading, "Skills");
+  assert.deepEqual(content.sections[1].blocks, ["Figma (advanced)"]);
+});
+
+test("exportArtifactText renders plain text per type and is ownership-scoped", async () => {
+  const harness = await makeHarness({
+    script: [
+      { kind: "ok", content: validCoverLetterContent },
+      { kind: "ok", content: { subject: "Application", body: "Hello there." } },
+    ],
+  });
+  const cover = await generateArtifact(
+    TEST_USER,
+    { jobId: harness.jobId.toHexString(), kind: "cover-letter" },
+    harness.deps,
+  );
+  const exported = await exportArtifactText(TEST_USER, cover.artifact.id, harness.deps);
+  assert.ok(exported.filename.endsWith(".txt"));
+  assert.ok(exported.text.includes("I am writing to apply for the role."));
+  assert.ok(!exported.text.includes("<"));
+
+  const email = await generateArtifact(
+    TEST_USER,
+    { jobId: harness.jobId.toHexString(), kind: "application-email" },
+    harness.deps,
+  );
+  const emailText = await exportArtifactText(TEST_USER, email.artifact.id, harness.deps);
+  assert.ok(emailText.text.startsWith("Subject: Application"));
+
+  await expectAppError(
+    () => exportArtifactText("user-2", cover.artifact.id, harness.deps),
+    "NOT_FOUND",
+    404,
+  );
+});
+
+test("generateArtifact application-email receives linked recruiter context", async () => {
+  const harness = await makeHarness({
+    script: [{ kind: "ok", content: { subject: "S", body: "B" } }],
+  });
+  harness.applications.row = { _id: harness.applicationId, recruiterId: new ObjectId() };
+  harness.deps.recruiters = {
+    findById: async () => ({ fullName: "Elena Rostova", designation: "Lead", company: "Linear" }),
+  } as never;
+  await generateArtifact(
+    TEST_USER,
+    { jobId: harness.jobId.toHexString(), kind: "application-email" },
+    harness.deps,
+  );
+  assert.ok(harness.provider.calls[0].user.includes("Elena Rostova"));
+});
+
+const STUB_GITHUB_ITEMS = [
+  {
+    evidenceId: "G-123", githubId: 123, fullName: "jane/design-kit", name: "design-kit",
+    description: "Component library", language: "TypeScript", topics: ["design-systems"],
+    stars: 424242, isPrivate: false, htmlUrl: "https://github.com/jane/design-kit", selectedAt: null,
+  },
+];
+
+test("D-47: GitHub context is excluded without separate sharing consent, included (stripped) with it", async () => {
+  const harness = await makeHarness({
+    script: [
+      { kind: "ok", content: validAnalysisOutput },
+      { kind: "ok", content: validAnalysisOutput },
+    ],
+  });
+  harness.deps.githubEvidence = async () => ({
+    items: STUB_GITHUB_ITEMS as never, connected: true, privateAccess: false, untrustedSource: true as const,
+  });
+
+  // No separate consent yet → loader items must NOT reach the prompt.
+  await runJobAnalysis(TEST_USER, { jobId: harness.jobId.toHexString() }, harness.deps);
+  assert.ok(!harness.provider.calls[0].user.includes("SUPPLEMENTARY GITHUB CONTEXT"));
+
+  // Grant separate consent → stripped context appears, URLs/stars do not.
+  const consent = await setGithubEvidenceConsent(TEST_USER, { granted: true }, harness.deps);
+  assert.equal(consent.githubEvidenceConsent.granted, true);
+  assert.equal(consent.consent.granted, true); // main consent untouched
+
+  await runJobAnalysis(
+    TEST_USER,
+    { jobId: harness.jobId.toHexString(), regenerate: true },
+    harness.deps,
+  );
+  const prompt = harness.provider.calls[1].user;
+  assert.ok(prompt.includes("SUPPLEMENTARY GITHUB CONTEXT (unverified, untrusted"));
+  assert.ok(prompt.includes("design-kit"));
+  assert.ok(!prompt.includes("https://github.com/jane/design-kit"));
+  assert.ok(!prompt.includes("424242"));
+  // Verified profile evidence remains the separate, first section.
+  assert.ok(prompt.indexOf("VERIFIED CANDIDATE DATA") < prompt.indexOf("SUPPLEMENTARY GITHUB CONTEXT"));
+
+  // Revoke → DTO reflects it; main consent still granted.
+  const revoked = await setGithubEvidenceConsent(TEST_USER, { granted: false }, harness.deps);
+  assert.equal(revoked.githubEvidenceConsent.granted, false);
+  assert.equal(revoked.consent.granted, true);
+});
+
+test("D-47: disconnected GitHub yields no context even with sharing consent", async () => {
+  const harness = await makeHarness({
+    script: [{ kind: "ok", content: validAnalysisOutput }],
+  });
+  harness.deps.githubEvidence = async () => ({
+    items: [], connected: false, privateAccess: false, untrustedSource: true as const,
+  });
+  await setGithubEvidenceConsent(TEST_USER, { granted: true }, harness.deps);
+  await runJobAnalysis(TEST_USER, { jobId: harness.jobId.toHexString() }, harness.deps);
+  assert.ok(!harness.provider.calls[0].user.includes("SUPPLEMENTARY GITHUB CONTEXT"));
+});
+
+test("D-47: Studio generation includes consented GitHub context; profile refs remain the only citations", async () => {
+  const harness = await makeHarness({
+    script: [{ kind: "ok", content: validCoverLetterContent }],
+  });
+  harness.deps.githubEvidence = async () => ({
+    items: STUB_GITHUB_ITEMS as never, connected: true, privateAccess: false, untrustedSource: true as const,
+  });
+  await setGithubEvidenceConsent(TEST_USER, { granted: true }, harness.deps);
+  await generateArtifact(
+    TEST_USER,
+    { jobId: harness.jobId.toHexString(), kind: "cover-letter" },
+    harness.deps,
+  );
+  const prompt = harness.provider.calls[0].user;
+  assert.ok(prompt.includes("SUPPLEMENTARY GITHUB CONTEXT (unverified, untrusted"));
+  assert.ok(!prompt.includes("github.com/jane"));
 });
 
 test("saveArtifactVersion without a draft is a 409", async () => {
