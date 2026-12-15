@@ -38,3 +38,5 @@ pnpm-debug.log*
 .DS_Store
 *.tmp
 *.temp
+.vercel
+.env*
