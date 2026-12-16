@@ -7,6 +7,7 @@ import type {
   GitHubRepositoryDto,
   GmailSyncStatusDto,
 } from '@careerpilot/server/contracts';
+import { GmailTestingHint } from '@/components/gmail-testing-hint';
 import { ApiRequestError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import {
@@ -646,15 +647,7 @@ export default function Integrations() {
             </div>
 
             {gmailConfigured && !gmailConnected && !gmailLoading ? (
-              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Blocked by Google with “403: access_denied” / “app is currently
-                being tested”? The Google OAuth app is in Testing mode, so only
-                accounts listed as test users can authorize: add your Google
-                account under Google Auth Platform → Audience → Test users in
-                the same project as <span className="font-mono text-mono-sm">GMAIL_OAUTH_CLIENT_ID</span>,
-                or publish the app (see docs/DEPLOYMENT.md). In Testing mode the
-                refresh token expires every 7 days — reconnect then.
-              </p>
+              <GmailTestingHint />
             ) : null}
           </section>
 

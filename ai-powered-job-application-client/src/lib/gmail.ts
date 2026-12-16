@@ -56,6 +56,16 @@ export function gmailBannerFromOutcome(
 /** Fixed authorize URL — the connect route sets the one-time state cookie. */
 export const GMAIL_AUTHORIZE_URL = `${GMAIL_ENDPOINT}/connect`;
 
+/**
+ * Google Auth Platform deep links for the `403: access_denied` remedy (see
+ * GmailTestingHint). No project id is embedded: Google's console redirects
+ * to the project picker, and the operator must select the project that owns
+ * the deployed `GMAIL_OAUTH_CLIENT_ID` — hard-coding one here would invite
+ * adding test users to the wrong project.
+ */
+export const GOOGLE_AUTH_AUDIENCE_URL = 'https://console.cloud.google.com/auth/audience';
+export const GOOGLE_AUTH_CLIENTS_URL = 'https://console.cloud.google.com/auth/clients';
+
 export async function fetchGmailConnection(): Promise<GmailConnectionDto> {
   const result = await apiFetch<{ data: GmailConnectionDto }>(GMAIL_ENDPOINT);
   return result.data;

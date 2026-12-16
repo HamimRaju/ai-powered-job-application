@@ -8,6 +8,7 @@ import type {
   GmailSyncStatusDto,
   RecruiterSummaryDto,
 } from '@careerpilot/server/contracts';
+import { GmailTestingHint } from '@/components/gmail-testing-hint';
 import { apiFetch, ApiRequestError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import {
@@ -464,6 +465,8 @@ export default function Communications() {
           )}
         </div>
       </section>
+
+      {configured && !connected ? <GmailTestingHint /> : null}
 
       {banner && (
         <div
