@@ -115,6 +115,29 @@ Google classifies `gmail.readonly` as restricted: production verification
 `docs/INTEGRATIONS.md` §3.2 and `docs/DECISIONS.md` D-27. Testing-mode
 refresh tokens expire after 7 days and require reconnect.
 
+> **“Error 403: access_denied — has not completed the Google verification
+> process / app is currently being tested” when clicking Connect Gmail?**
+> This is Google-side, not an app bug (it happens on Google's page, before
+> any redirect back). A new OAuth consent screen starts in **Testing**
+> publishing status, and in Testing mode **only accounts listed as test
+> users can authorize**. Fix (takes effect immediately, no redeploy):
+>
+> 1. Open [Google Auth Platform → Audience](https://console.cloud.google.com/auth/audience)
+>    in the **same Google Cloud project** as the OAuth client whose ID is in
+>    `GMAIL_OAUTH_CLIENT_ID` on Vercel.
+> 2. Under **Test users**, click **Add users** and add the exact Google
+>    account you pick on the consent screen (this app is single-user, so
+>    just your own account). Save.
+> 3. Retry **Connect Gmail** and pick that same account.
+>
+> While the app stays in Testing, that account's authorization and refresh
+> token expire **7 days** after consent, so scheduled sync stops weekly
+> until you reconnect — expected, and surfaced as “Reconnect required”.
+> To remove the 7-day expiry permanently, publish the app from the same
+> Audience page (**Publish app**); because `gmail.readonly` is a restricted
+> scope, Google then requires verification (and potentially a security
+> assessment) before the “unverified app” warning disappears — see D-27.
+
 **AI:** set `AI_PROVIDER_NAME=groq` and a free-plan `AI_API_KEY` server-side.
 AI stays disabled (without breaking anything else) until configured, and the
 first AI action requires the in-app consent gate. There is no paid fallback.
